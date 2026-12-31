@@ -1,88 +1,63 @@
 # Backend
 
-Python backend for the Travel Planning Multi-Agent AI application.
+FastAPI backend for the Travel Planning Multi-Agent AI application.
 
 ## Requirements
 
-- Python 3.12 or newer
-- [uv](https://docs.astral.sh/uv/)
-- PostgreSQL 15 or newer for database-backed features
+- Python 3.12+
+- uv
+- PostgreSQL 15+
+- A Hugging Face token for LLM itinerary generation
 
-## Setup
+## Local setup
 
-Run these commands from the `backend/` directory:
+Run in PowerShell from `backend/`:
 
 ```powershell
 uv sync
 Copy-Item .env.example .env
 ```
 
-Edit `.env` and set `DATABASE_URL` to your local PostgreSQL database. Example:
-
-```env
-DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/travel_planner
-```
-
-URL-encode special characters in the password (for example, `@` becomes `%40`). Never commit your real `.env` file or credentials.
-
-Create a PostgreSQL database named `travel_planner` before running migrations.
-
-## Database migrations
-
-Apply the schema:
+Set `DATABASE_URL` in `.env` to your local PostgreSQL database. URL-encode special characters in the password (for example, `@` becomes `%40`). Set `HUGGINGFACE_API_TOKEN` to a token created in your Hugging Face account. Keep `.env` private and never commit it.
 
 ```powershell
 uv run alembic upgrade head
-```
-
-To create a migration after changing SQLModel models:
-
-```powershell
-uv run alembic revision --autogenerate -m "describe the change"
-```
-
-To roll back one migration:
-
-```powershell
-uv run alembic downgrade -1
-```
-
-## Run the API
-
-```powershell
 uv run fastapi dev app/main.py
 ```
 
-Open:
+Swagger: http://127.0.0.1:8000/docs
 
-- API documentation: http://127.0.0.1:8000/docs
-- API health: http://127.0.0.1:8000/api/health
-- Database health: http://127.0.0.1:8000/api/health/database
+## Phase 3 integrations
 
-## Weather integration (Phase 3A)
+- Weather: Open-Meteo geocoding and forecast APIs; no API key. Forecast is limited to the available forecast window.
+- Places: OpenStreetMap Nominatim and Overpass APIs. Respect their usage policies and rate limits.
+- Routing: public OSRM demo server, driving routes only. It is a shared demo service and not intended for production traffic.
+- LLM: Hugging Face InferenceClient chat completion. Configure a model that currently supports the chat-completion task with an available provider. Model access, provider availability, quotas and pricing can change; the token does not guarantee free inference.
+- Orchestration: LangGraph with Coordinator, Weather, Itinerary and Budget nodes.
 
-The `GET /api/weather` endpoint uses the free Open-Meteo Geocoding and Forecast APIs. No API key is required.
+## API
 
-Example:
+- `GET /api/health`
+- `GET /api/health/database`
+- `GET /api/weather?city=Chennai&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
+- `GET /api/places?city=Chennai&limit=12`
+- `GET /api/routes?origin_lat=...&origin_lon=...&destination_lat=...&destination_lon=...`
+- `POST /api/trips/plan`
+- `GET /api/trips`
+- `GET /api/trips/{trip_id}`
+- `DELETE /api/trips/{trip_id}`
 
-```text
-GET /api/weather?city=Chennai&start_date=2026-12-31&end_date=2027-01-03
+## Planning limitations
+
+The budget agent currently returns transparent illustrative estimates, not live hotel, ticket or fare quotes. Accommodation and intercity fares are excluded. Routing uses driving routes. Weather may be unavailable for dates outside Open-Meteo's forecast window. AI-generated itinerary activities are filtered to names returned by OpenStreetMap; the model is not a source of place facts.
+
+## Database
+
+The initial migration creates `trip` and `itinerary`. The next migration adds `tripresult` for weather, budget and final plan JSON.
+
+## Tests
+
+```powershell
+uv run pytest
+uv run ruff check app tests
 ```
-
-Open-Meteo's forecast endpoint provides up to 16 days of forecast data. This endpoint rejects dates outside its supported forecast window rather than inventing weather. Weather values are returned with the source and location metadata.
-
-## Current database tables
-
-- `trip`: origin, destination, travel dates, traveller count, budget and currency.
-- `itinerary`: trip reference, day number and activities stored as JSON.
-
-## Current scope
-
-- FastAPI application and CORS
-- Environment-based settings
-- SQLModel engine and session dependency
-- Trip and itinerary models with Alembic migrations
-- API and database health endpoints
-- Open-Meteo geocoding and daily weather forecast endpoint
-
-Next milestones add place discovery, routing, model integration and LangGraph agents.
