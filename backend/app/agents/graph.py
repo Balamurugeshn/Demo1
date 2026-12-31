@@ -1,9 +1,11 @@
+from math import asin, cos, radians, sin, sqrt
 from typing import Any, TypedDict
 
+from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
 
 from app.services.model import generate_itinerary
-from app.services.places import search_attractions
+from app.services.places import search_attractions, search_city
 from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
 
@@ -13,6 +15,7 @@ class TravelState(TypedDict, total=False):
     weather: dict[str, Any]
     places: list[dict[str, Any]]
     routes: list[dict[str, Any]]
+    intercity_route: dict[str, Any] | None
     itinerary: list[dict[str, Any]]
     budget: dict[str, Any]
     agent_status: dict[str, str]
@@ -43,26 +46,70 @@ async def weather_agent(state: TravelState) -> dict[str, Any]:
         }
 
 
+def _unique_itinerary_places(itinerary: list[dict[str, Any]], places: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_name = {place["name"]: place for place in places}
+    selected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for day in itinerary:
+        for activity in day.get("activities", []):
+            name = activity.get("place")
+            if name in by_name and name not in seen:
+                selected.append(by_name[name])
+                seen.add(name)
+    return selected
+
+
 async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     request = state["request"]
     places = await search_attractions(request["destination"])
-    routes = []
-    for first, second in zip(places, places[1:]):
+    itinerary = generate_itinerary(
+        request["destination"], request["start_date"].isoformat(),
+        request["end_date"].isoformat(), request["travelers"], places, state.get("weather", {}),
+    )
+
+    selected_places = _unique_itinerary_places(itinerary, places)
+    routes: list[dict[str, Any]] = []
+    for first, second in zip(selected_places, selected_places[1:]):
         try:
             route = await get_route(
                 (first["latitude"], first["longitude"]),
                 (second["latitude"], second["longitude"]),
             )
             routes.append({"from": first["name"], "to": second["name"], **route})
-        except Exception:
-            routes.append({"from": first["name"], "to": second["name"], "unavailable": True, "source": "OSRM"})
-    itinerary = generate_itinerary(
-        request["destination"], request["start_date"].isoformat(),
-        request["end_date"].isoformat(), request["travelers"], places, state.get("weather", {}),
-    )
+        except HTTPException as exc:
+            routes.append({
+                "from": first["name"], "to": second["name"],
+                "unavailable": True, "reason": str(exc.detail), "source": "OSRM",
+            })
+
+    intercity_route = None
+    routing_status = "unavailable"
+    notes = list(state.get("notes", []))
+    try:
+        origin = await search_city(request["origin"])
+        destination = await search_city(request["destination"])
+        route = await get_route(
+            (origin["latitude"], origin["longitude"]),
+            (destination["latitude"], destination["longitude"]),
+        )
+        intercity_route = {
+            "from": request["origin"], "to": request["destination"], **route,
+        }
+        routing_status = "completed"
+    except HTTPException as exc:
+        notes.append(f"Intercity route unavailable: {exc.detail}")
+
     return {
-        "places": places, "routes": routes, "itinerary": itinerary,
-        "agent_status": {**state["agent_status"], "itinerary": "completed"},
+        "places": places,
+        "routes": routes,
+        "intercity_route": intercity_route,
+        "itinerary": itinerary,
+        "agent_status": {
+            **state["agent_status"],
+            "itinerary": "completed",
+            "routing": routing_status,
+        },
+        "notes": notes,
     }
 
 
