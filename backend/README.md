@@ -6,24 +6,44 @@ Python backend for the Travel Planning Multi-Agent AI application.
 
 - Python 3.12 or newer
 - [uv](https://docs.astral.sh/uv/)
-
-PostgreSQL will be required when database persistence is introduced. The current health-check API does not require a database connection.
+- PostgreSQL 15 or newer for database-backed features
 
 ## Setup
 
-From the `backend/` directory:
+Run these commands from the `backend/` directory:
 
 ```bash
 uv sync
-```
-
-Create a local `.env` file from the example:
-
-```bash
 copy .env.example .env
 ```
 
-Update the values in `.env` when configuring PostgreSQL and Hugging Face. Do not commit the real `.env` file or credentials.
+Edit `.env` and set `DATABASE_URL` to your local PostgreSQL database. Example:
+
+```env
+DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/travel_planner
+```
+
+Create a PostgreSQL database named `travel_planner` before running migrations. Never commit your real `.env` file or credentials.
+
+## Database migrations
+
+Apply the initial schema:
+
+```bash
+uv run alembic upgrade head
+```
+
+To create a migration after changing SQLModel models:
+
+```bash
+uv run alembic revision --autogenerate -m "describe the change"
+```
+
+To roll back one migration:
+
+```bash
+uv run alembic downgrade -1
+```
 
 ## Run the API
 
@@ -31,22 +51,26 @@ Update the values in `.env` when configuring PostgreSQL and Hugging Face. Do not
 uv run fastapi dev app/main.py
 ```
 
-Open the interactive API documentation at:
+Open:
 
-- http://127.0.0.1:8000/docs
-- Health check: http://127.0.0.1:8000/api/health
+- API documentation: http://127.0.0.1:8000/docs
+- API health: http://127.0.0.1:8000/api/health
+- Database health: http://127.0.0.1:8000/api/health/database
 
-A successful health check returns:
+The database health endpoint returns HTTP 503 when the database is not configured or cannot be reached.
 
-```json
-{"status": "healthy"}
-```
+## Current database tables
+
+- `trip`: origin, destination, travel dates, traveller count, budget and currency.
+- `itinerary`: trip reference, day number and activities stored as JSON.
 
 ## Current scope
 
-- FastAPI application and CORS configuration
+- FastAPI application and CORS
 - Environment-based settings
-- Health-check endpoint
-- Initial validated trip-planning request schema
+- SQLModel engine and session dependency
+- Trip and itinerary models
+- Alembic initial migration
+- API and database health endpoints
 
-LangGraph agents, PostgreSQL persistence, external travel-data integrations and the trip-planning endpoint will be added in later milestones.
+LangGraph agents, external travel-data integrations and trip planning endpoints will be added in later milestones.
