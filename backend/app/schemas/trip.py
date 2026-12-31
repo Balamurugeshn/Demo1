@@ -9,11 +9,30 @@ class TripPlanRequest(BaseModel):
     start_date: date
     end_date: date
     travelers: int = Field(default=1, ge=1, le=20)
-    budget: float = Field(gt=0, description="Total trip budget in the selected currency.")
+    budget: float = Field(gt=0)
     currency: str = Field(default="INR", min_length=3, max_length=3)
 
     @model_validator(mode="after")
     def validate_dates(self) -> "TripPlanRequest":
         if self.end_date < self.start_date:
             raise ValueError("end_date must be on or after start_date.")
+        if self.currency != self.currency.upper():
+            raise ValueError("currency must be uppercase.")
         return self
+
+
+class TripPlanResponse(BaseModel):
+    trip_id: str
+    origin: str
+    destination: str
+    start_date: date
+    end_date: date
+    travelers: int
+    currency: str
+    weather: dict
+    places: list[dict]
+    routes: list[dict]
+    itinerary: list[dict]
+    budget: dict
+    agent_status: dict[str, str]
+    notes: list[str] = Field(default_factory=list)
