@@ -32,6 +32,7 @@ class TripPlanResponse(BaseModel):
     weather: dict
     places: list[dict]
     routes: list[dict]
+    intercity_route: dict | None = None
     itinerary: list[dict]
     budget: dict
     agent_status: dict[str, str]
