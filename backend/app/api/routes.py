@@ -96,6 +96,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
                 final_plan={
                     "places": state.get("places", []),
                     "routes": state.get("routes", []),
+                    "intercity_route": state.get("intercity_route"),
                     "itinerary": state.get("itinerary", []),
                     "agent_status": state.get("agent_status", {}),
                     "notes": state.get("notes", []),
@@ -117,6 +118,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
         weather=state.get("weather", {}),
         places=state.get("places", []),
         routes=state.get("routes", []),
+        intercity_route=state.get("intercity_route"),
         itinerary=state.get("itinerary", []),
         budget=state.get("budget", {}),
         agent_status=state.get("agent_status", {}),
