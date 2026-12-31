@@ -42,8 +42,7 @@ The number of days should match the inclusive date range."""
                 max_output_tokens=1800,
             ),
         )
-        content = response.text or ""
-        parsed = json.loads(content)
+        parsed = json.loads(response.text or "")
         known = {p["name"] for p in places}
         days = parsed.get("days", [])
         for day in days:
