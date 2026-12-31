@@ -7,7 +7,7 @@ FastAPI backend for the Travel Planning Multi-Agent AI application.
 - Python 3.12+
 - uv
 - PostgreSQL 15+
-- A Hugging Face token for LLM itinerary generation
+- Google Gemini API key for AI itinerary generation
 
 ## Local setup
 
@@ -18,7 +18,7 @@ uv sync
 Copy-Item .env.example .env
 ```
 
-Set `DATABASE_URL` in `.env` to your local PostgreSQL database. URL-encode special characters in the password (for example, `@` becomes `%40`). Set `HUGGINGFACE_API_TOKEN` to a token created in your Hugging Face account. Keep `.env` private and never commit it.
+Set `DATABASE_URL` in `.env` to your local PostgreSQL database. URL-encode special characters in the password (for example, `@` becomes `%40`). Set `GEMINI_API_KEY` to a key created in Google AI Studio. Keep `.env` private and never commit it.
 
 ```powershell
 uv run alembic upgrade head
@@ -32,7 +32,7 @@ Swagger: http://127.0.0.1:8000/docs
 - Weather: Open-Meteo geocoding and forecast APIs; no API key. Forecast is limited to the available forecast window.
 - Places: OpenStreetMap Nominatim and Overpass APIs. Respect their usage policies and rate limits.
 - Routing: public OSRM demo server, driving routes only. It is a shared demo service and not intended for production traffic.
-- LLM: Hugging Face InferenceClient chat completion. Configure a model that currently supports the chat-completion task with an available provider. Model access, provider availability, quotas and pricing can change; the token does not guarantee free inference.
+- LLM: Google Gemini API through the official `google-genai` Python SDK. Configure a model available to your Google AI Studio project. Model access, quotas and pricing can change; free-tier access, when available, is subject to current limits.
 - Orchestration: LangGraph with Coordinator, Weather, Itinerary and Budget nodes.
 
 ## API
