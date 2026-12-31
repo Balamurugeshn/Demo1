@@ -7,6 +7,7 @@ from app.config import settings
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+TOURISM_CATEGORIES = {"attraction", "museum", "gallery", "viewpoint", "zoo", "theme_park"}
 
 
 async def search_city(city: str) -> dict[str, Any]:
@@ -39,7 +40,6 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
       node["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
       way["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
       relation["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
-      node["historic"]({south},{west},{north},{east});
     );out center tags;"""
     async with httpx.AsyncClient(timeout=35, headers={"User-Agent": settings.user_agent}) as client:
         try:
@@ -53,13 +53,17 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
     for element in elements:
         tags = element.get("tags", {})
         name = tags.get("name")
+        category = tags.get("tourism")
         center = element.get("center", element)
-        if not name or name.casefold() in seen or "lat" not in center or "lon" not in center:
+        if (
+            not name or category not in TOURISM_CATEGORIES
+            or name.casefold() in seen or "lat" not in center or "lon" not in center
+        ):
             continue
         seen.add(name.casefold())
         places.append({
             "name": name,
-            "category": tags.get("tourism") or tags.get("historic", "place"),
+            "category": category,
             "description": tags.get("description"),
             "latitude": float(center["lat"]),
             "longitude": float(center["lon"]),
