@@ -1,23 +1,52 @@
 # Backend
 
-Python API built with FastAPI. The agent workflow will be implemented with LangGraph.
+Python backend for the Travel Planning Multi-Agent AI application.
+
+## Requirements
+
+- Python 3.12 or newer
+- [uv](https://docs.astral.sh/uv/)
+
+PostgreSQL will be required when database persistence is introduced. The current health-check API does not require a database connection.
 
 ## Setup
 
-From this directory:
+From the `backend/` directory:
 
 ```bash
 uv sync
+```
+
+Create a local `.env` file from the example:
+
+```bash
+copy .env.example .env
+```
+
+Update the values in `.env` when configuring PostgreSQL and Hugging Face. Do not commit the real `.env` file or credentials.
+
+## Run the API
+
+```bash
 uv run fastapi dev app/main.py
 ```
 
-The API health endpoint will be available at `http://127.0.0.1:8000/api/health`.
+Open the interactive API documentation at:
 
-## Planned components
+- http://127.0.0.1:8000/docs
+- Health check: http://127.0.0.1:8000/api/health
 
-- `app/main.py` — FastAPI application entry point
-- `app/agents/` — coordinator, weather, itinerary and budget agents
-- `app/graph/` — LangGraph state and workflow
-- `app/services/` — external API integrations
-- `app/schemas/` — request and response models
-- `app/database/` — SQLModel and PostgreSQL setup
+A successful health check returns:
+
+```json
+{"status": "healthy"}
+```
+
+## Current scope
+
+- FastAPI application and CORS configuration
+- Environment-based settings
+- Health-check endpoint
+- Initial validated trip-planning request schema
+
+LangGraph agents, PostgreSQL persistence, external travel-data integrations and the trip-planning endpoint will be added in later milestones.
