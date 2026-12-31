@@ -2,7 +2,8 @@ import json
 from typing import Any
 
 from fastapi import HTTPException
-from huggingface_hub import InferenceClient
+from google import genai
+from google.genai import types
 
 from app.config import settings
 
@@ -15,36 +16,45 @@ def generate_itinerary(
     places: list[dict[str, Any]],
     weather: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    if not settings.huggingface_api_token:
+    if not settings.gemini_api_key:
         raise HTTPException(
             status_code=503,
-            detail="Set HUGGINGFACE_API_TOKEN in backend/.env to enable AI itinerary generation.",
+            detail="Set GEMINI_API_KEY in backend/.env to enable AI itinerary generation.",
         )
-    client = InferenceClient(model=settings.huggingface_model_id, token=settings.huggingface_api_token, timeout=60)
+
     allowed = [{"name": p["name"], "category": p["category"]} for p in places]
-    prompt = f"""Return JSON only: {{"days":[{{"day_number":1,"theme":"theme","activities":[{{"time":"morning","place":"exact supplied place name","activity":"suggestion"}}]}}]}}.
-Create an inclusive day-by-day itinerary for {destination}, {start_date} to {end_date}, {travelers} travelers.
+    prompt = f"""Create an inclusive day-by-day itinerary for {destination}, {start_date} to {end_date}, for {travelers} travelers.
+Return JSON only in this format:
+{{"days":[{{"day_number":1,"theme":"theme","activities":[{{"time":"morning","place":"exact supplied place name","activity":"suggestion"}}]}}]}}
 Use ONLY these verified place names; never invent attractions, hours, prices or facts: {json.dumps(allowed)}.
 Consider this weather data: {json.dumps(weather)}. If no places are supplied, return empty activities.
 The number of days should match the inclusive date range."""
+
     try:
-        response = client.chat_completion(
-            messages=[
-                {"role": "system", "content": "Return valid JSON only. Never invent place names."},
-                {"role": "user", "content": prompt},
-            ],
-            max_tokens=1800,
-            temperature=0.2,
+        client = genai.Client(api_key=settings.gemini_api_key)
+        response = client.models.generate_content(
+            model=settings.gemini_model_id,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction="Return valid JSON only. Never invent place names.",
+                response_mime_type="application/json",
+                temperature=0.2,
+                max_output_tokens=1800,
+            ),
         )
-        content = response.choices[0].message.content or ""
+        content = response.text or ""
         parsed = json.loads(content)
         known = {p["name"] for p in places}
         days = parsed.get("days", [])
         for day in days:
-            day["activities"] = [a for a in day.get("activities", []) if a.get("place") in known]
+            day["activities"] = [
+                activity
+                for activity in day.get("activities", [])
+                if activity.get("place") in known
+            ]
         return days
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail="Hugging Face itinerary generation failed; check model access, token and quota.",
+            detail="Gemini itinerary generation failed; check model access, API key and quota.",
         ) from exc
