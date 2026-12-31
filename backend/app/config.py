@@ -6,8 +6,8 @@ class Settings(BaseSettings):
     environment: str = "development"
     cors_origins: list[str] = ["http://localhost:5173"]
     database_url: str | None = None
-    huggingface_api_token: str | None = None
-    huggingface_model_id: str = "Qwen/Qwen2.5-7B-Instruct"
+    gemini_api_key: str | None = None
+    gemini_model_id: str = "gemini-2.5-flash"
     user_agent: str = "TravelPlanningMultiAgent/0.1 (local development)"
 
     model_config = SettingsConfigDict(
