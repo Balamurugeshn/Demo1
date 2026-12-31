@@ -12,9 +12,9 @@ Python backend for the Travel Planning Multi-Agent AI application.
 
 Run these commands from the `backend/` directory:
 
-```bash
+```powershell
 uv sync
-copy .env.example .env
+Copy-Item .env.example .env
 ```
 
 Edit `.env` and set `DATABASE_URL` to your local PostgreSQL database. Example:
@@ -23,31 +23,33 @@ Edit `.env` and set `DATABASE_URL` to your local PostgreSQL database. Example:
 DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/travel_planner
 ```
 
-Create a PostgreSQL database named `travel_planner` before running migrations. Never commit your real `.env` file or credentials.
+URL-encode special characters in the password (for example, `@` becomes `%40`). Never commit your real `.env` file or credentials.
+
+Create a PostgreSQL database named `travel_planner` before running migrations.
 
 ## Database migrations
 
-Apply the initial schema:
+Apply the schema:
 
-```bash
+```powershell
 uv run alembic upgrade head
 ```
 
 To create a migration after changing SQLModel models:
 
-```bash
+```powershell
 uv run alembic revision --autogenerate -m "describe the change"
 ```
 
 To roll back one migration:
 
-```bash
+```powershell
 uv run alembic downgrade -1
 ```
 
 ## Run the API
 
-```bash
+```powershell
 uv run fastapi dev app/main.py
 ```
 
@@ -57,7 +59,17 @@ Open:
 - API health: http://127.0.0.1:8000/api/health
 - Database health: http://127.0.0.1:8000/api/health/database
 
-The database health endpoint returns HTTP 503 when the database is not configured or cannot be reached.
+## Weather integration (Phase 3A)
+
+The `GET /api/weather` endpoint uses the free Open-Meteo Geocoding and Forecast APIs. No API key is required.
+
+Example:
+
+```text
+GET /api/weather?city=Chennai&start_date=2026-12-31&end_date=2027-01-03
+```
+
+Open-Meteo's forecast endpoint provides up to 16 days of forecast data. This endpoint rejects dates outside its supported forecast window rather than inventing weather. Weather values are returned with the source and location metadata.
 
 ## Current database tables
 
@@ -69,8 +81,8 @@ The database health endpoint returns HTTP 503 when the database is not configure
 - FastAPI application and CORS
 - Environment-based settings
 - SQLModel engine and session dependency
-- Trip and itinerary models
-- Alembic initial migration
+- Trip and itinerary models with Alembic migrations
 - API and database health endpoints
+- Open-Meteo geocoding and daily weather forecast endpoint
 
-LangGraph agents, external travel-data integrations and trip planning endpoints will be added in later milestones.
+Next milestones add place discovery, routing, model integration and LangGraph agents.
