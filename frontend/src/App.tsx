@@ -2,7 +2,9 @@ import { FormEvent, useState } from "react";
 import "./App.css";
 
 type AgentId = "coordinator" | "weather" | "itinerary" | "budget";
-type Agent = { id: AgentId; label: string; status: "waiting" | "running" | "completed" | "failed" };\ntype ChatMessage = { role: "user" | "assistant"; content: string };\ntype AgentMessage = { from: string; to: string; kind: "request" | "response" | "delegation"; content: string };
+type Agent = { id: AgentId; label: string; status: "waiting" | "running" | "completed" | "failed" };
+type ChatMessage = { role: "user" | "assistant"; content: string };
+type AgentMessage = { from: string; to: string; kind: "request" | "response" | "delegation"; content: string };
 type Plan = {
   trip_id: string; origin: string; destination: string; vehicle_mode: string;
   places: Array<{ name: string }>; routes: Array<Record<string, unknown>>;
@@ -28,7 +30,11 @@ export default function App() {
   const [agents, setAgents] = useState(initial);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");\n  const [chat, setChat] = useState<ChatMessage[]>([{ role: "assistant", content: "Hello! I’m Eden, your travel Coordinator. Tell me where you would like to go, where you are starting from, your dates, budget and whether you prefer a car or bike. I’ll help organise the details before the agents begin." }]);\n  const [chatInput, setChatInput] = useState("");\n  const [chatBusy, setChatBusy] = useState(false);\n  const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
+  const [error, setError] = useState("");
+  const [chat, setChat] = useState<ChatMessage[]>([{ role: "assistant", content: "Hello! I’m Eden, your travel Coordinator. Tell me where you would like to go, where you are starting from, your dates, budget and whether you prefer a car or bike. I’ll help organise the details before the agents begin." }]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
 
   async function sendChat(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -52,7 +58,8 @@ export default function App() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true); setError(""); setPlan(null);
-    setAgents(initial.map((agent, i) => ({ ...agent, status: i === 0 ? "running" : "waiting" })));\n    setAgentMessages([]);
+    setAgents(initial.map((agent, i) => ({ ...agent, status: i === 0 ? "running" : "waiting" })));
+    setAgentMessages([]);
     try {
       const response = await fetch("http://127.0.0.1:8000/api/trips/plan/stream", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -72,7 +79,8 @@ export default function App() {
           const line = block.match(/^data: (.+)$/m)?.[1];
           if (!event || !line) continue;
           const data = JSON.parse(line);
-          if (event === "progress") setAgents(current => current.map(a => a.id === data.agent ? { ...a, status: data.status } : a));\n          if (event === "message") setAgentMessages(current => [...current, data as AgentMessage]);
+          if (event === "progress") setAgents(current => current.map(a => a.id === data.agent ? { ...a, status: data.status } : a));
+          if (event === "message") setAgentMessages(current => [...current, data as AgentMessage]);
           if (event === "result") setPlan(data as Plan);
           if (event === "error") throw new Error(data.message || "Planning failed.");
         }
