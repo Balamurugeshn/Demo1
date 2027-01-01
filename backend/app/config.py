@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "Travel Planning Multi-Agent API"
+    app_name: str = "Eden Travel Assistant API"
     environment: str = "development"
     cors_origins: list[str] = ["http://localhost:5173"]
     database_url: str | None = None
