@@ -1,7 +1,10 @@
 from datetime import date, timedelta
+import json
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
@@ -58,8 +61,9 @@ async def route_search(
     origin_lon: float,
     destination_lat: float,
     destination_lon: float,
+    vehicle_mode: str = Query(default="car", pattern="^(car|motorcycle)$"),
 ) -> dict:
-    route = await get_route((origin_lat, origin_lon), (destination_lat, destination_lon))
+    route = await get_route((origin_lat, origin_lon), (destination_lat, destination_lon), vehicle_mode)
     return {"route": route}
 
 
@@ -115,6 +119,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
         end_date=payload.end_date,
         travelers=payload.travelers,
         currency=payload.currency,
+        vehicle_mode=payload.vehicle_mode,
         weather=state.get("weather", {}),
         places=state.get("places", []),
         routes=state.get("routes", []),
@@ -163,3 +168,67 @@ def delete_trip(trip_id: UUID) -> None:
             session.delete(saved)
         session.delete(trip)
         session.commit()
+
+
+
+@router.post("/trips/plan/stream", tags=["Trips"])
+async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse:
+    labels = {
+        "coordinator": "Coordinator Agent",
+        "weather": "Weather Agent",
+        "itinerary": "Places & Itinerary Agent",
+        "budget": "Budget Agent",
+    }
+
+    async def event_stream():
+        state: dict[str, Any] = {"request": payload.model_dump(), "agent_status": {}, "notes": []}
+        order = ["coordinator", "weather", "itinerary", "budget"]
+        try:
+            yield "event: progress\ndata: " + json.dumps({"agent": "coordinator", "label": labels["coordinator"], "status": "running"}) + "\n\n"
+            async for update in travel_graph.astream(state, stream_mode="updates"):
+                for node, values in update.items():
+                    state.update(values)
+                    state["agent_status"] = values.get("agent_status", state.get("agent_status", {}))
+                    if node in order:
+                        yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\n\n"
+                        next_index = order.index(node) + 1
+                        if next_index < len(order):
+                            next_node = order[next_index]
+                            yield "event: progress\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\n\n"
+            # Persist the same result shape as the regular planning endpoint.
+            with Session(get_engine()) as session:
+                trip = Trip(
+                    origin=payload.origin, destination=payload.destination,
+                    start_date=payload.start_date, end_date=payload.end_date,
+                    travelers=payload.travelers, budget=payload.budget, currency=payload.currency,
+                )
+                session.add(trip)
+                session.flush()
+                for day in state.get("itinerary", []):
+                    session.add(Itinerary(trip_id=trip.id, day_number=day["day_number"], activities=day.get("activities", [])))
+                session.add(TripResult(
+                    trip_id=trip.id, weather_data=state.get("weather", {}),
+                    budget_data=state.get("budget", {}),
+                    final_plan={"places": state.get("places", []), "routes": state.get("routes", []),
+                                "intercity_route": state.get("intercity_route"), "itinerary": state.get("itinerary", []),
+                                "agent_status": state.get("agent_status", {}), "notes": state.get("notes", []),
+                                "vehicle_mode": payload.vehicle_mode},
+                ))
+                session.commit()
+                trip_id = str(trip.id)
+            result = TripPlanResponse(
+                trip_id=trip_id, origin=payload.origin, destination=payload.destination,
+                start_date=payload.start_date, end_date=payload.end_date, travelers=payload.travelers,
+                currency=payload.currency, vehicle_mode=payload.vehicle_mode,
+                weather=state.get("weather", {}), places=state.get("places", []), routes=state.get("routes", []),
+                intercity_route=state.get("intercity_route"), itinerary=state.get("itinerary", []),
+                budget=state.get("budget", {}), agent_status=state.get("agent_status", {}),
+                notes=state.get("notes", []),
+            )
+            yield "event: result\ndata: " + result.model_dump_json() + "\n\n"
+            yield "event: complete\ndata: {}\n\n"
+        except Exception as exc:
+            yield "event: error\ndata: " + json.dumps({"message": str(exc)}) + "\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
