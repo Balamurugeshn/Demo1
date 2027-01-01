@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -11,6 +12,7 @@ class TripPlanRequest(BaseModel):
     travelers: int = Field(default=1, ge=1, le=20)
     budget: float = Field(gt=0)
     currency: str = Field(default="INR", min_length=3, max_length=3)
+    vehicle_mode: Literal["car", "motorcycle"] = "car"
 
     @model_validator(mode="after")
     def validate_dates(self) -> "TripPlanRequest":
@@ -29,6 +31,7 @@ class TripPlanResponse(BaseModel):
     end_date: date
     travelers: int
     currency: str
+    vehicle_mode: str = "car"
     weather: dict
     places: list[dict]
     routes: list[dict]
