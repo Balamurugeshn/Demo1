@@ -16,6 +16,7 @@ from app.schemas.trip import TripPlanRequest, TripPlanResponse
 from app.schemas.weather import WeatherResponse
 from app.services.places import search_attractions, search_city
 from app.services.routing import get_route
+from app.services.model import generate_coordinator_reply
 from app.services.weather import get_weather_forecast
 
 router = APIRouter()
@@ -65,6 +66,21 @@ async def route_search(
 ) -> dict:
     route = await get_route((origin_lat, origin_lon), (destination_lat, destination_lon), vehicle_mode)
     return {"route": route}
+
+
+@router.post("/chat/coordinator", tags=["Eden Chat"])
+async def coordinator_chat(payload: dict[str, Any]) -> dict[str, str]:
+    messages = payload.get("messages", [])
+    if not isinstance(messages, list) or not messages:
+        raise HTTPException(status_code=422, detail="At least one chat message is required.")
+    history = [
+        {"role": str(item.get("role", "user")), "content": str(item.get("content", ""))}
+        for item in messages[-16:]
+        if isinstance(item, dict) and item.get("role") in {"user", "assistant"}
+    ]
+    if not history or history[-1]["role"] != "user":
+        raise HTTPException(status_code=422, detail="The latest chat message must be from the user.")
+    return {"reply": generate_coordinator_reply(history)}
 
 
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
@@ -190,11 +206,24 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                     state.update(values)
                     state["agent_status"] = values.get("agent_status", state.get("agent_status", {}))
                     if node in order:
-                        yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\n\n"
+                        summaries = {
+                            "coordinator": "Validated the trip request and delegated the planning tasks.",
+                            "weather": f"Weather service returned {len(state.get('weather', {}).get('forecast', []))} forecast entries for {payload.destination}." if state.get("weather", {}).get("forecast") else "Weather service returned no forecast; the workflow will continue without inventing weather data.",
+                            "itinerary": f"Places service returned {len(state.get('places', []))} places and the itinerary service prepared {len(state.get('itinerary', []))} day entries.",
+                            "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}.",
+                        }
+                        yield "event: progress\\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\\n\\n"
+                        yield "event: message\\ndata: " + json.dumps({"from": labels[node], "to": "Coordinator Agent" if node != "coordinator" else "Agent team", "kind": "response" if node != "coordinator" else "delegation", "content": summaries[node]}) + "\\n\\n"
                         next_index = order.index(node) + 1
                         if next_index < len(order):
                             next_node = order[next_index]
-                            yield "event: progress\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\n\n"
+                            requests = {
+                                "weather": f"Retrieve the forecast for {payload.destination} between {payload.start_date} and {payload.end_date}.",
+                                "itinerary": f"Find attractions and prepare a day-by-day itinerary for {payload.destination}.",
+                                "budget": f"Estimate trip costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}.",
+                            }
+                            yield "event: message\\ndata: " + json.dumps({"from": "Coordinator Agent", "to": labels[next_node], "kind": "request", "content": requests[next_node]}) + "\\n\\n"
+                            yield "event: progress\\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\\n\\n"
             # Persist the same result shape as the regular planning endpoint.
             with Session(get_engine()) as session:
                 trip = Trip(
