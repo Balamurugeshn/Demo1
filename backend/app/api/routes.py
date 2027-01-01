@@ -15,8 +15,8 @@ from app.models import Itinerary, Trip, TripResult
 from app.schemas.trip import TripPlanRequest, TripPlanResponse
 from app.schemas.weather import WeatherResponse
 from app.services.places import search_attractions, search_city
-from app.services.routing import get_route
 from app.services.model import generate_coordinator_reply
+from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
 
 router = APIRouter()
@@ -212,8 +212,8 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                             "itinerary": f"Places service returned {len(state.get('places', []))} places and the itinerary service prepared {len(state.get('itinerary', []))} day entries.",
                             "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}.",
                         }
-                        yield "event: progress\\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\\n\\n"
-                        yield "event: message\\ndata: " + json.dumps({"from": labels[node], "to": "Coordinator Agent" if node != "coordinator" else "Agent team", "kind": "response" if node != "coordinator" else "delegation", "content": summaries[node]}) + "\\n\\n"
+                        yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\n\n"
+                        yield "event: message\ndata: " + json.dumps({"from": labels[node], "to": "Coordinator Agent" if node != "coordinator" else "Agent team", "kind": "response" if node != "coordinator" else "delegation", "content": summaries[node]}) + "\n\n"
                         next_index = order.index(node) + 1
                         if next_index < len(order):
                             next_node = order[next_index]
@@ -222,8 +222,8 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                                 "itinerary": f"Find attractions and prepare a day-by-day itinerary for {payload.destination}.",
                                 "budget": f"Estimate trip costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}.",
                             }
-                            yield "event: message\\ndata: " + json.dumps({"from": "Coordinator Agent", "to": labels[next_node], "kind": "request", "content": requests[next_node]}) + "\\n\\n"
-                            yield "event: progress\\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\\n\\n"
+                            yield "event: message\ndata: " + json.dumps({"from": "Coordinator Agent", "to": labels[next_node], "kind": "request", "content": requests[next_node]}) + "\n\n"
+                            yield "event: progress\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\n\n"
             # Persist the same result shape as the regular planning endpoint.
             with Session(get_engine()) as session:
                 trip = Trip(
