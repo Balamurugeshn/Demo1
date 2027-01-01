@@ -8,6 +8,30 @@ from google.genai import types
 from app.config import settings
 
 
+def _client() -> genai.Client:
+    if not settings.gemini_api_key:
+        raise HTTPException(status_code=503, detail="Set GEMINI_API_KEY in backend/.env to enable Eden.")
+    return genai.Client(api_key=settings.gemini_api_key)
+
+
+def generate_coordinator_reply(history: list[dict[str, str]]) -> str:
+    prompt = """You are Eden, a friendly travel-planning Coordinator Agent. Speak directly to the traveler.
+Help clarify origin, destination, dates, number of travelers, budget in INR, and transport (car or motorcycle).
+Ask only for missing essential details. Do not claim that other agents have run or that live data has been checked.
+When the traveler is ready, explain that they can start the agent workflow from the trip details panel.
+Keep replies concise and conversational. Conversation:
+""" + json.dumps(history[-16:], ensure_ascii=False)
+    try:
+        response = _client().models.generate_content(
+            model=settings.gemini_model_id,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.4, max_output_tokens=500),
+        )
+        return (response.text or "I can help plan your journey. Where would you like to go?").strip()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Eden Coordinator could not generate a reply. Check Gemini access and quota.") from exc
+
+
 def generate_itinerary(
     destination: str,
     start_date: str,
@@ -31,8 +55,7 @@ Consider this weather data: {json.dumps(weather)}. If no places are supplied, re
 The number of days should match the inclusive date range."""
 
     try:
-        client = genai.Client(api_key=settings.gemini_api_key)
-        response = client.models.generate_content(
+        response = _client().models.generate_content(
             model=settings.gemini_model_id,
             contents=prompt,
             config=types.GenerateContentConfig(
