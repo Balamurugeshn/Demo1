@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from typing import Any
 from uuid import UUID
@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from app.agents.graph import travel_graph
 from app.database.engine import get_engine
-from app.models import Itinerary, Trip, TripResult
+from app.models import ChatConversation, Itinerary, Trip, TripResult
 from app.schemas.trip import TripPlanRequest, TripPlanResponse
 from app.schemas.weather import WeatherResponse
 from app.services.places import search_attractions, search_city
@@ -70,26 +70,51 @@ async def route_search(
 
 @router.post("/chat/coordinator", tags=["Eden Chat"])
 async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
-    messages = payload.get("messages", [])
-    if not isinstance(messages, list) or not messages:
+    raw_messages = payload.get("messages", [])
+    if not isinstance(raw_messages, list) or not raw_messages:
         raise HTTPException(status_code=422, detail="At least one chat message is required.")
+
     history = [
-        {"role": str(item.get("role", "user")), "content": str(item.get("content", ""))}
-        for item in messages[-16:]
+        {"role": str(item.get("role", "user")), "content": str(item.get("content", ""))[:5000]}
+        for item in raw_messages[-24:]
         if isinstance(item, dict) and item.get("role") in {"user", "assistant"}
     ]
     if not history or history[-1]["role"] != "user":
         raise HTTPException(status_code=422, detail="The latest chat message must be from the user.")
-    decision = generate_coordinator_reply(history)
-    trip_request = decision.get("trip_request")
-    if trip_request is not None:
+
+    conversation_id = payload.get("conversation_id")
+    conversation_uuid: UUID | None = None
+    if conversation_id:
         try:
-            validated = TripPlanRequest.model_validate(trip_request)
-            decision["trip_request"] = validated.model_dump(mode="json")
-        except Exception:
-            decision["trip_request"] = None
-            decision["reply"] = "I have most of the details. Could you confirm your travel dates, budget, and whether you prefer a car or motorcycle?"
-    return decision
+            conversation_uuid = UUID(str(conversation_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid conversation_id.") from exc
+
+    with Session(get_engine()) as session:
+        saved = session.get(ChatConversation, conversation_uuid) if conversation_uuid else None
+        if conversation_uuid and saved is None:
+            raise HTTPException(status_code=404, detail="Chat conversation not found.")
+        if saved is not None:
+            # The database copy is authoritative; only append the newest user turn from the client.
+            previous = saved.messages
+            latest = history[-1]
+            history = previous[-23:] + [latest]
+        decision = generate_coordinator_reply(history)
+        if saved is None:
+            saved = ChatConversation(messages=history)
+            session.add(saved)
+        else:
+            saved.messages = history
+            saved.updated_at = datetime.now(timezone.utc)
+        session.add(saved)
+        session.commit()
+        session.refresh(saved)
+        return {
+            "conversation_id": str(saved.id),
+            "reply": decision["reply"],
+            "suggestions": decision.get("suggestions", []),
+            "trip_request": decision.get("trip_request"),
+        }
 
 
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
