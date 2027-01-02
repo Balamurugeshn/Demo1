@@ -100,11 +100,12 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
             latest = history[-1]
             history = previous[-23:] + [latest]
         decision = generate_coordinator_reply(history)
+        persisted_history = history + [{"role": "assistant", "content": decision["reply"]}]
         if saved is None:
-            saved = ChatConversation(messages=history)
+            saved = ChatConversation(messages=persisted_history)
             session.add(saved)
         else:
-            saved.messages = history
+            saved.messages = persisted_history
             saved.updated_at = datetime.now(timezone.utc)
         session.add(saved)
         session.commit()
