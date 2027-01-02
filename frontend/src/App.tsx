@@ -153,9 +153,8 @@ export default function App() {
   function discussBudget() {
     if (!result) return;
     const estimated = Number(result.budget?.estimated_total || 0).toLocaleString("en-IN");
-    const planned = Number(result.budget?.categories?.planned_budget ?? 0).toLocaleString("en-IN");
     setMessages(current => [...current, { role: "assistant", content: `I noticed our estimate is above your budget. No worries — we can work on it together 😊\n\nThe current estimate is ₹${estimated}. Let’s look at a few ways to bring it down while keeping the best parts of your trip. Would you prefer to reduce travel distance, choose more economical activities, or adjust the trip pace? 💚` }]);
-    setInput(`The current estimate is ₹${estimated}, and my planned budget is ₹${planned}. Please help me adjust the trip to fit my budget. 💚`);
+    setInput(`The current estimate is ₹${estimated}. Please help me adjust the trip to fit the budget I originally shared, without changing my destination or travel dates unless I agree. 💚`);
     setSuggestions(["Reduce the overall trip cost", "Keep the places, reduce other expenses", "Show me the cheapest practical option"]);
     setChatExpanded(false);
     setScreen("chat");
