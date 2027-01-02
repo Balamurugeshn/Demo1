@@ -42,6 +42,7 @@ export default function App() {
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
   const [statuses, setStatuses] = useState<Record<string, string>>({});
   const [result, setResult] = useState<TripResult | null>(null);
+  const [chatExpanded, setChatExpanded] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const eventId = useRef(0);
 
@@ -56,7 +57,7 @@ export default function App() {
   }, [screen, events]);
 
   useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    window.scrollTo({ top: 0, left: 0, behavior: "smooth" });
   }, [screen]);
 
   function addEvent(event: Omit<WorkflowEvent, "id">) {
@@ -149,6 +150,17 @@ export default function App() {
     } finally { setLoading(false); }
   }
 
+  function discussBudget() {
+    if (!result) return;
+    const estimated = Number(result.budget?.estimated_total || 0).toLocaleString("en-IN");
+    const planned = Number(result.budget?.categories?.planned_budget ?? 0).toLocaleString("en-IN");
+    setMessages(current => [...current, { role: "assistant", content: `I noticed our estimate is above your budget. No worries — we can work on it together 😊\n\nThe current estimate is ₹${estimated}. Let’s look at a few ways to bring it down while keeping the best parts of your trip. Would you prefer to reduce travel distance, choose more economical activities, or adjust the trip pace? 💚` }]);
+    setInput(`The current estimate is ₹${estimated}, and my planned budget is ₹${planned}. Please help me adjust the trip to fit my budget. 💚`);
+    setSuggestions(["Reduce the overall trip cost", "Keep the places, reduce other expenses", "Show me the cheapest practical option"]);
+    setChatExpanded(false);
+    setScreen("chat");
+  }
+
   function startNewChat() {
     if (loading || workflowRunning) return;
     setMessages([{ role: "assistant", content: greeting }]);
@@ -167,7 +179,7 @@ export default function App() {
         <button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button>
       </header>
 
-      {screen === "chat" && <section className="chat-screen">
+      {screen === "chat" && <section className={`chat-screen${chatExpanded ? " chat-expanded" : ""}`}>
         <div className="chat-intro">
           <div className="eyebrow"><span>✳</span> A JOURNEY THAT STARTS WITH A CONVERSATION</div>
           <h1>Somewhere<br /><em>is calling.</em></h1>
@@ -176,7 +188,7 @@ export default function App() {
           <div className="journey-doodle" aria-hidden="true"><div className="doodle-sun">✳</div><div className="doodle-hill hill-one" /><div className="doodle-hill hill-two" /><div className="doodle-road" /><div className="doodle-person"><span>●</span><b>e</b></div><span className="doodle-plane">✈</span></div>
         </div>
         <section className="conversation-card">
-          <div className="conversation-head"><div className="eden-face"><span>e</span><i /></div><div><strong>Eden</strong><small>YOUR TRAVEL COORDINATOR · ONLINE</small></div><span className="chat-status">HERE TO HELP</span></div>
+          <div className="conversation-head"><div className="eden-face"><span>e</span><i /></div><div><strong>Eden</strong><small>YOUR TRAVEL COORDINATOR · ONLINE</small></div><span className="chat-status">HERE TO HELP</span><button type="button" className="expand-chat-button" onClick={() => setChatExpanded(value => !value)} aria-pressed={chatExpanded}>{chatExpanded ? "↙ Compact view" : "⛶ Expand chat"}</button></div>
           <div className="conversation-history" aria-live="polite">
             {messages.map((message, index) => <article className={`bubble-row ${message.role}`} key={index}>
               {message.role === "assistant" && <div className="bubble-avatar">e</div>}
@@ -223,7 +235,7 @@ export default function App() {
         <div className="plan-content"><div className="plan-section-heading"><div><span className="eyebrow">THE ADVENTURE, DAY BY DAY</span><h2>Your itinerary</h2></div><span className="plan-reference">TRIP · {result.trip_id.slice(0, 8).toUpperCase()}</span></div>
           <div className="itinerary-list">{result.itinerary?.map((day, index) => <article className="day-card" key={day.day_number}><div className="day-number"><small>DAY</small><strong>{String(day.day_number).padStart(2, "0")}</strong><span>{index === 0 ? "✳" : "✦"}</span></div><div className="day-details"><h3>{day.theme || `Discover ${result.destination}`}</h3><div className="activity-list">{day.activities?.map((activity, activityIndex) => <div className="activity" key={activityIndex}><span className="activity-time">{activity.time || ["Morning", "Afternoon", "Evening"][activityIndex] || "Explore"}</span><div><strong>{activity.place || "Explore nearby"}</strong><p>{activity.activity || "Enjoy your time and discover the destination."}</p></div></div>)}</div></div></article>)}</div>
           <div className="plan-bottom-grid"><section className="insight-card weather-card"><span className="eyebrow">A LITTLE WEATHER CHECK</span><h3>Weather outlook</h3><p>{result.weather?.city || result.destination}</p>{result.weather?.forecast?.length ? result.weather.forecast.map((day: any) => <div className="weather-row" key={day.date}><span>{dateLabel(day.date)}</span><strong>{day.temperature_max_c}° / {day.temperature_min_c}°C</strong></div>) : <p className="muted">Forecast data is currently unavailable for these dates.</p>}</section>
-            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? "Within your budget" : "Over the planned budget"}</span>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
+            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? "Within your budget" : "Over the planned budget"}</span>{!result.budget?.within_budget && <div className="budget-next-step"><p>That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>Discuss my budget with Eden <span>↗</span></button></div>}{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
           {result.notes?.length ? <div className="plan-notes"><strong>A note from Eden</strong>{result.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
           <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button><button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button></div>
         </div>
