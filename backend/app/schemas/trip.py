@@ -15,6 +15,7 @@ class TripPlanRequest(BaseModel):
     vehicle_mode: Literal["car", "motorcycle"] = "car"
     travel_group: str | None = Field(default=None, max_length=40)
     trip_vibe: str | None = Field(default=None, max_length=120)
+    response_language: Literal["Tamil", "Tanglish", "English"] = "English"
 
     @model_validator(mode="after")
     def validate_dates(self) -> "TripPlanRequest":
