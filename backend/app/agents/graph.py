@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 class TravelState(TypedDict, total=False):
     request: dict[str, Any]
+    traveler_profile: dict[str, str]
     weather: dict[str, Any]
     places: list[dict[str, Any]]
     destination_research: dict[str, Any]
@@ -168,6 +169,7 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
             request.get("response_language", "English"),
             state.get("destination_research", {}).get("web_research", {}),
             state.get("intercity_route"),
+            state.get("traveler_profile", {}),
         )
     else:
         # No verified locations: preserve the dates without asking Gemini to invent activities.
@@ -272,6 +274,10 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
         miscellaneous_explanation,
         "Accommodation is excluded; add it separately for overnight trips.",
     ]
+
+    profile = state.get("traveler_profile", {})
+    if profile.get("food_preference") or profile.get("allergies") or profile.get("accessibility"):
+        assumptions.append("Special meal or accessibility requirements may change costs; allowances are not verified quotes.")
 
     research = state.get("destination_research", {})
     web = research.get("web_research", {})

@@ -77,6 +77,58 @@ async def route_search(
     return {"route": route}
 
 
+# Only explicitly saved planning preferences are sent to model calls; identity
+# and sensitive fields without opt-in never enter the model's profile context.
+def traveler_profile(account: Account) -> dict[str, str]:
+    saved = account.preferences or {}
+    keys = ("language", "travel_style", "interests", "home_city", "companions",
+            "transport", "budget_style", "pace", "accommodation", "food_preference")
+    if saved.get("share_sensitive") == "yes":
+        keys += ("allergies", "accessibility")
+    return {key: saved[key][:500] for key in keys
+            if isinstance(saved.get(key), str) and saved[key].strip()}
+
+
+# Keep the complete retained transcript separate from the small model context.
+MAX_CHAT_MESSAGES = 500
+
+
+def visible_messages(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [{"role": item["role"], "content": item["content"]}
+            for item in items if isinstance(item, dict)
+            and item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str)]
+
+
+def chat_title(items: list[dict[str, Any]]) -> str:
+    first = next((item["content"] for item in visible_messages(items) if item["role"] == "user"), "")
+    return " ".join(first.split())[:85] or "Travel conversation"
+
+
+@router.get("/chat/conversations", tags=["Eden Chat"])
+def list_conversations(account: Account = Depends(current_user), limit: int = Query(100, ge=1, le=100)):
+    with Session(get_engine()) as session:
+        rows = session.exec(select(ChatConversation).where(ChatConversation.user_id == account.id)
+                            .order_by(ChatConversation.updated_at.desc()).limit(limit)).all()
+        return [{"id": str(row.id), "title": chat_title(row.messages),
+                 "updated_at": row.updated_at.isoformat()} for row in rows]
+
+
+@router.get("/chat/conversations/{conversation_id}", tags=["Eden Chat"])
+def conversation_detail(conversation_id: UUID, account: Account = Depends(current_user)):
+    with Session(get_engine()) as session:
+        row = session.get(ChatConversation, conversation_id)
+        if row is None or row.user_id != account.id:
+            raise HTTPException(status_code=404, detail="Chat conversation not found.")
+        latest_plan = next((item for item in reversed(row.messages)
+                            if isinstance(item, dict) and item.get("plan_id")), {})
+        last_reply = next((item for item in reversed(row.messages)
+                           if isinstance(item, dict) and item.get("role") == "assistant"), {})
+        return {"id": str(row.id), "messages": visible_messages(row.messages),
+                "suggestions": last_reply.get("suggestions", []),
+                "plan_id": latest_plan.get("plan_id"),
+                "plan_request": latest_plan.get("plan_request")}
+
+
 @router.post("/chat/coordinator", tags=["Eden Chat"])
 def coordinator_chat(payload: dict[str, Any], account: Account = Depends(current_user)) -> dict[str, Any]:
     raw_messages = payload.get("messages", [])
@@ -114,6 +166,7 @@ def coordinator_chat(payload: dict[str, Any], account: Account = Depends(current
         if conversation_uuid and (saved is None or saved.user_id != account.id):
             raise HTTPException(status_code=404, detail="Chat conversation not found.")
         context: dict[str, Any] = {}
+        transcript: list[dict[str, Any]] = history
         if saved is not None:
             # The database copy is authoritative; only append the newest user turn from the client.
             previous = saved.messages
@@ -121,12 +174,13 @@ def coordinator_chat(payload: dict[str, Any], account: Account = Depends(current
             context = next((item["trip_context"] for item in reversed(previous)
                             if isinstance(item, dict) and item.get("role") == "assistant"
                             and isinstance(item.get("trip_context"), dict)), {})
-            history = [{"role": item["role"], "content": item["content"]}
-                       for item in previous[-23:]] + [latest]
-        decision = generate_coordinator_reply(history, context=context, budget_review=review)
-        # Keep the rolling structured draft in the existing JSON conversation column.
-        persisted_history = history + [{"role": "assistant", "content": decision["reply"],
-                                        "trip_context": decision["context"]}]
+            transcript = list(previous) + [latest]
+            history = visible_messages(transcript)[-24:]
+        decision = generate_coordinator_reply(history, context=context, budget_review=review,
+                                              traveler_profile=traveler_profile(account))
+        persisted_history = (transcript + [{"role": "assistant", "content": decision["reply"],
+                                             "suggestions": decision.get("suggestions", []),
+                                             "trip_context": decision["context"]}])[-MAX_CHAT_MESSAGES:]
         if saved is None:
             saved = ChatConversation(messages=persisted_history, user_id=account.id)
             session.add(saved)
@@ -149,6 +203,7 @@ async def create_trip_plan(payload: TripPlanRequest, account: Account = Depends(
     async with workflow_slots:
         state = await travel_graph.ainvoke({
         "request": payload.model_dump(),
+        "traveler_profile": traveler_profile(account),
         "agent_status": {},
         "notes": [],
     })
@@ -253,7 +308,13 @@ def delete_trip(trip_id: UUID, account: Account = Depends(current_user)) -> None
 
 
 @router.post("/trips/plan/stream", tags=["Trips"])
-async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = Depends(current_user)) -> StreamingResponse:
+async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = Depends(current_user),
+                                  conversation_id: UUID | None = None) -> StreamingResponse:
+    if conversation_id is not None:
+        with Session(get_engine()) as session:
+            conversation = session.get(ChatConversation, conversation_id)
+            if conversation is None or conversation.user_id != account.id:
+                raise HTTPException(status_code=404, detail="Chat conversation not found.")
     labels = {
         "coordinator": "Coordinator Agent",
         "weather": "Weather Agent",
@@ -263,7 +324,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = D
     }
 
     async def event_stream():
-        state: dict[str, Any] = {"request": payload.model_dump(), "agent_status": {}, "notes": []}
+        state: dict[str, Any] = {"request": payload.model_dump(), "traveler_profile": traveler_profile(account), "agent_status": {}, "notes": []}
         order = ["coordinator", "weather", "destination", "itinerary", "budget"]
         try:
             yield "event: progress\ndata: " + json.dumps({"agent": "coordinator", "label": labels["coordinator"], "status": "running"}) + "\n\n"
@@ -312,6 +373,17 @@ async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = D
                                 "agent_status": state.get("agent_status", {}), "notes": state.get("notes", []),
                                 "vehicle_mode": payload.vehicle_mode},
                 ))
+                if conversation_id is not None:
+                    conversation = session.get(ChatConversation, conversation_id)
+                    if conversation is not None and conversation.user_id == account.id:
+                        conversation.messages = (list(conversation.messages) + [{
+                            "role": "assistant",
+                            "content": "Your travel plan is ready! I’ve brought the team’s findings together. Have a look at your journey ✨",
+                            "plan_id": str(trip.id),
+                            "plan_request": payload.model_dump(mode="json"),
+                        }])[-MAX_CHAT_MESSAGES:]
+                        conversation.updated_at = datetime.now(timezone.utc)
+                        session.add(conversation)
                 session.commit()
                 trip_id = str(trip.id)
             result = TripPlanResponse(

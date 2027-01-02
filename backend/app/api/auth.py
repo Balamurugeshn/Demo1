@@ -118,12 +118,28 @@ class Preferences(BaseModel):
     language: str = Field(default="English", pattern="^(English|Tamil|Tanglish)$")
     travel_style: str = Field(default="", max_length=500)
     interests: str = Field(default="", max_length=500)
+    home_city: str = Field(default="", max_length=120)
+    companions: str = Field(default="", max_length=80)
+    transport: str = Field(default="", max_length=80)
+    budget_style: str = Field(default="", max_length=80)
+    pace: str = Field(default="", max_length=80)
+    accommodation: str = Field(default="", max_length=120)
+    food_preference: str = Field(default="", max_length=160)
+    allergies: str = Field(default="", max_length=300)
+    accessibility: str = Field(default="", max_length=300)
+    share_sensitive: str = Field(default="no", pattern="^(yes|no)$")
+    profile_setup: str = Field(default="completed", pattern="^(completed|skipped)$")
 
 @router.put("/preferences")
 def preferences(payload: Preferences, account: Account = Depends(current_user)):
     with Session(get_engine()) as session:
         saved = session.get(Account, account.id)
+        if saved is None:
+            raise HTTPException(401, "Account not found.")
         saved.preferences = payload.model_dump()
+        if payload.share_sensitive != "yes":
+            saved.preferences["allergies"] = ""
+            saved.preferences["accessibility"] = ""
         session.add(saved)
         session.commit()
         session.refresh(saved)
