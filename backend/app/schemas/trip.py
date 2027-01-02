@@ -13,6 +13,8 @@ class TripPlanRequest(BaseModel):
     budget: float = Field(gt=0)
     currency: str = Field(default="INR", min_length=3, max_length=3)
     vehicle_mode: Literal["car", "motorcycle"] = "car"
+    travel_group: str | None = Field(default=None, max_length=40)
+    trip_vibe: str | None = Field(default=None, max_length=120)
 
     @model_validator(mode="after")
     def validate_dates(self) -> "TripPlanRequest":
