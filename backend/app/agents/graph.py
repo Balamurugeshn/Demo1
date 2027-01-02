@@ -1,5 +1,5 @@
 from typing import Any, TypedDict
-import re
+import logging
 
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
@@ -8,6 +8,9 @@ from app.services.model import generate_itinerary
 from app.services.places import search_attractions, search_city
 from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
+
+
+logger = logging.getLogger(__name__)
 
 
 class TravelState(TypedDict, total=False):
@@ -43,11 +46,24 @@ async def weather_agent(state: TravelState) -> dict[str, Any]:
 async def destination_research_agent(state: TravelState) -> dict[str, Any]:
     """Research destination attractions and expose sourced visitor-cost clues."""
     request = state["request"]
-    places = await search_attractions(request["destination"])
+    notes = list(state.get("notes", []))
+    unavailable = False
+    try:
+        places = await search_attractions(request["destination"])
+    except HTTPException as exc:
+        if exc.status_code not in {404, 502, 503, 504}:
+            raise
+        logger.warning("Destination research unavailable: HTTP %s (%s)", exc.status_code, exc.detail)
+        places = []
+        unavailable = True
+        notes.append("Live attraction research is unavailable. Eden will continue with a partial plan; attraction names, ticket prices and opening hours have not been verified.")
+    if not places and not unavailable:
+        notes.append("No named attractions were returned by the destination search. This does not mean there are no attractions.")
     fee_known = [place for place in places if place.get("fee") not in (None, "", "no", "0")]
     free_places = [place for place in places if str(place.get("fee", "")).casefold() == "no"]
     research = {
         "destination": request["destination"],
+        "status": "unavailable" if unavailable else "completed",
         "places_found": len(places),
         "places": places,
         "places_with_fee_information": len(fee_known),
@@ -64,7 +80,8 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
     return {
         "places": places,
         "destination_research": research,
-        "agent_status": {**state.get("agent_status", {}), "destination": "completed"},
+        "agent_status": {**state.get("agent_status", {}), "destination": "unavailable" if unavailable else "completed"},
+        "notes": notes,
     }
 
 
@@ -85,17 +102,28 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     request = state["request"]
     mode = request.get("vehicle_mode", "car")
     places = state.get("places", [])
-    itinerary = generate_itinerary(
-        request["destination"],
-        request["start_date"].isoformat(),
-        request["end_date"].isoformat(),
-        request["travelers"],
-        places,
-        state.get("weather", {}),
-        request.get("travel_group"),
-        request.get("trip_vibe"),
-        request.get("response_language", "English"),
-    )
+    if places:
+        itinerary = generate_itinerary(
+            request["destination"],
+            request["start_date"].isoformat(),
+            request["end_date"].isoformat(),
+            request["travelers"],
+            places,
+            state.get("weather", {}),
+            request.get("travel_group"),
+            request.get("trip_vibe"),
+            request.get("response_language", "English"),
+        )
+    else:
+        # No verified locations: preserve the dates without asking Gemini to invent activities.
+        language = request.get("response_language", "English")
+        theme = {
+            "Tamil": "பார்வையிடும் இடங்கள் இன்னும் உறுதிப்படுத்தப்படவில்லை",
+            "Tanglish": "Visit panna vendiya places innum confirm aagala",
+        }.get(language, "Attractions not yet verified")
+        days = (request["end_date"] - request["start_date"]).days + 1
+        itinerary = [{"day_number": day, "theme": theme, "activities": []}
+                     for day in range(1, min(days, 31) + 1)]
     selected = _unique_itinerary_places(itinerary, places)
     routes: list[dict[str, Any]] = []
     for first, second in zip(selected, selected[1:]):
@@ -107,6 +135,8 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     intercity_route = None
     routing_status = "unavailable"
     notes = list(state.get("notes", []))
+    if not places and (request["end_date"] - request["start_date"]).days + 1 > 31:
+        notes.append("Only the first 31 days of the unverified itinerary are shown.")
     try:
         origin = await search_city(request["origin"])
         destination = await search_city(request["destination"])
@@ -170,7 +200,9 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
         assumptions.append("Fuel pricing is not estimated for this currency; no INR fuel rate has been applied.")
 
     research = state.get("destination_research", {})
-    if research:
+    if research.get("status") == "unavailable":
+        assumptions.append("Attraction research was unavailable. Ticket costs and unverified local travel are excluded; the total is a partial estimate, not a confirmed budget.")
+    elif research:
         assumptions.append(f"Destination research found {research.get('places_found', 0)} attraction listings; fee data is available for {research.get('places_with_fee_information', 0)}. Ticket amounts are excluded unless numeric and verified.")
     if not intercity:
         assumptions.append("Origin-to-destination routing was unavailable; the estimate excludes that travel leg.")
@@ -192,6 +224,7 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
             "breakdown": breakdown,
             "assumptions": assumptions,
             "destination_research_summary": {
+                "status": research.get("status", "unavailable"),
                 "places_found": research.get("places_found", 0),
                 "places_with_fee_information": research.get("places_with_fee_information", 0),
                 "explicitly_free_places": research.get("explicitly_free_places", 0),
