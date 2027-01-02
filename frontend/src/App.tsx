@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
+import "./Glass.css";
+import AdminDashboard from "./AdminDashboard";
 import { LoginPage, AccountPanel, TripHistory } from "./Auth";
 import type { AuthSession } from "./Auth";
 import LaunchScreen from "./LaunchScreen";
@@ -59,7 +61,7 @@ export default function App() {
 
 function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=>void;onUpdate:(user:AuthSession["user"])=>void}) {
   const admin=session.user.role==="admin";
-  const [sidebar,setSidebar]=useState(true);
+  const [sidebar,setSidebar]=useState(() => window.innerWidth > 700);
   const [panel,setPanel]=useState<"preferences"|"history"|"admin"|null>(null);
   const [launching, setLaunching] = useState(true);
   const dismissLaunch = useCallback(() => setLaunching(false), []);
@@ -216,18 +218,21 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
   const completed = agentNames.filter(name => ["completed", "unavailable"].includes(statuses[name])).length;
   const activeAgent = agentNames.find(name => statuses[name] === "running") ?? "Eden";
 
+  const adminOpen = admin && panel === "admin";
   if (launching) return <LaunchScreen onDone={dismissLaunch} />;
 
   return (
     <div className={"eden-shell"+(sidebar?" sidebar-open":"")}>
-      {sidebar&&<aside className="eden-sidebar"><h2>eden.</h2><button onClick={()=>{setPanel(null);startNewChat();}} disabled={loading||workflowRunning}>＋ New journey</button><button onClick={()=>{setPanel(null);setScreen("chat");}}>Home</button><button onClick={()=>setPanel("history")}>My trips</button><button onClick={()=>setPanel("preferences")}>Travel preferences</button>{admin&&<button onClick={()=>setPanel("admin")}>Admin console</button>}<div className="eden-sidebar-account"><strong>{session.user.name}</strong><small>{session.user.email}</small><button onClick={onLogout}>Log out</button></div></aside>}
+      {sidebar&&<button className="eden-sidebar-scrim" aria-label="Close navigation" onClick={()=>setSidebar(false)}/>}
+      {sidebar&&<aside className="eden-sidebar"><h2>eden.</h2><button onClick={()=>{setPanel(null);startNewChat();if(window.innerWidth<=700)setSidebar(false);}} disabled={loading||workflowRunning}>＋ New journey</button><button onClick={()=>{setPanel(null);setScreen("chat");if(window.innerWidth<=700)setSidebar(false);}}>Home</button><button aria-current={panel==="history"?"page":undefined} onClick={()=>{setPanel("history");if(window.innerWidth<=700)setSidebar(false);}}>◷ My trips</button><button aria-current={panel==="preferences"?"page":undefined} onClick={()=>{setPanel("preferences");if(window.innerWidth<=700)setSidebar(false);}}>⚙ Travel preferences</button>{admin&&<button aria-current={adminOpen?"page":undefined} onClick={()=>{setPanel("admin");if(window.innerWidth<=700)setSidebar(false);}}>▦ Admin console</button>}<div className="eden-sidebar-account"><strong>{session.user.name}</strong><small>{session.user.email}</small><button onClick={onLogout}>Log out</button></div></aside>}
     <main className="eden-app">
       <header className="topbar"><button className="quiet-button" aria-label="Toggle sidebar" onClick={()=>setSidebar(v=>!v)}>☰</button>
-        <a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a>
+        <a className="brand" href="#" onClick={event => { event.preventDefault(); setPanel(null); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a>
         <div className="topbar-note"><span className="online-dot" /> YOUR PERSONAL TRAVEL COMPANION</div>
-        <div className="topbar-actions">{result && !workflowRunning && <button className="quiet-button eden-download" onClick={() => downloadPlan(result)}>↓ Download plan</button>}<button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button></div>
+        <div className="topbar-actions">{result && !workflowRunning && <button className="quiet-button eden-download" onClick={() => downloadPlan(result)}>↓ Download plan</button>}<button className="quiet-button" onClick={()=>{setPanel(null);startNewChat();}} disabled={loading || workflowRunning}>＋ New journey</button></div>
       </header>
-      {panel&&<div className="eden-panel-overlay"><button className="quiet-button" onClick={()=>setPanel(null)}>Close</button>{panel==="preferences"?<AccountPanel session={session} onUpdate={onUpdate} onClose={()=>setPanel(null)}/>:<TripHistory session={session} admin={panel==="admin"&&admin}/>}</div>}
+      {panel&&panel!=="admin"&&<div className="eden-panel-overlay"><button className="quiet-button" onClick={()=>setPanel(null)}>Close</button>{panel==="preferences"?<AccountPanel session={session} onUpdate={onUpdate} onClose={()=>setPanel(null)}/>:<TripHistory session={session}/>}</div>}
+      {adminOpen ? <AdminDashboard session={session} onClose={()=>setPanel(null)}/> : <>
       {!admin&&workflowRunning&&<div className="eden-planning" role="status">🌿 Eden is preparing your journey. Your request may be waiting for an available planning slot.</div>}
       <nav aria-label="Journey pages" style={{display:"flex", flexWrap:"wrap", alignItems:"center", justifyContent:"center", gap:12, padding:"16px 20px"}}>
         {(["chat", "workflow", "plan"] as const).filter(page=>admin||page!=="workflow").map(page => <button key={page} type="button" className={screen === page ? "eden-nav-icon active" : "eden-nav-icon"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => {setPanel(null);setScreen(page);}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{page === "chat" ? <path d="M4 4h16v12H9l-5 4z M8 8h8 M8 12h6"/> : page === "workflow" ? <path d="M9 3h6v6H9z M3 15h6v6H3z M15 15h6v6h-6z M12 9v3H6v3 M12 12h6v3"/> : <path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/>}</svg><span>{page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</span></button>)}
@@ -258,7 +263,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
         </section>
       </section>}
 
-      {screen === "workflow" && <section className="workflow-screen">
+      {admin && screen === "workflow" && <section className="workflow-screen">
         <div className="workflow-title"><div className="eyebrow"><span>✳</span> YOUR TRIP IS TAKING SHAPE</div><h1>Eden is on<br /><em>the journey.</em></h1><p>Your coordinator is bringing the specialist agents together. Watch their collaboration unfold below.</p></div>
         <div className="journey-stage">
           <div className="stage-sky"><span className="stage-cloud cloud-a">☁</span><span className="stage-cloud cloud-b">☁</span><span className="stage-star">✦</span><div className="stage-sun">✳</div><div className="stage-hill stage-hill-a" /><div className="stage-hill stage-hill-b" /><div className="stage-path" />
@@ -314,6 +319,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
         {screen !== "chat" && <button type="button" className="quiet-button" onClick={() => setScreen(screen === "plan" && admin ? "workflow" : "chat")}>← Previous</button>}
         {screen !== "plan" && (admin||!!result) && <button type="button" className="primary-action" disabled={screen === "chat" ? !events.length && !workflowRunning && !result : !result || workflowRunning} onClick={() => setScreen(screen === "chat" && admin ? "workflow" : "plan")}>Next →</button>}
       </nav>
+      </>}
       <footer className="footer"><a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>YOUR JOURNEY, THOUGHTFULLY PLANNED.</span></footer>
     </main></div>
   );
