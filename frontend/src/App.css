@@ -651,3 +651,21 @@ body { background: var(--cream); color: var(--ink); }
 .plan-content .activity {border-left:3px solid #168f91;padding:14px 18px;margin:10px 0;background:#f4f8fa;border-radius:0 10px 10px 0}
 .web-suggestion-label {display:block;color:#8a5c24;font-size:11px;margin-top:6px}
 @media(max-width:620px){.topbar-actions{gap:5px}.topbar-actions .quiet-button{font-size:10px;padding:8px}.eden-nav-icon{padding:9px 12px}.plan-content .day-card{padding:16px}.plan-content .activity{padding:10px}}
+
+.eden-auth{min-height:100vh;display:grid;place-items:center;background:#eef5f4;padding:24px;color:#143847}
+.eden-auth>section{width:min(100%,420px);background:white;padding:32px;border-radius:22px;box-shadow:0 12px 40px #12364715;display:grid;gap:16px}
+.eden-auth h1{font-size:48px;color:#16878a;margin:0}
+.eden-auth form,.eden-account-panel form{display:grid;gap:14px}
+.eden-auth label,.eden-account-panel label{display:grid;gap:6px;font-weight:600}
+.eden-auth input,.eden-account-panel input,.eden-account-panel select{padding:12px;border:1px solid #b6c9cc;border-radius:9px;width:100%;box-sizing:border-box;background:white;color:#143847}
+.eden-shell{min-height:100vh;display:flex}
+.eden-shell>.eden-app{flex:1;min-width:0}
+.eden-sidebar{width:230px;flex-shrink:0;position:sticky;top:0;height:100dvh;box-sizing:border-box;background:#102f40;color:#fff;padding:20px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.eden-sidebar button{background:#ffffff0c;color:white;border:0;border-radius:8px;text-align:left;padding:12px;cursor:pointer}
+.eden-sidebar button:hover{background:#16878a}
+.eden-sidebar-account{margin-top:auto;display:grid;gap:8px;overflow-wrap:anywhere}
+.eden-panel-overlay{position:fixed;inset:8vh 5vw;z-index:100;background:#fff;color:#143847;overflow:auto;border-radius:18px;padding:24px;box-shadow:0 0 0 100vmax #102f4077}
+.eden-account-panel{max-width:720px;margin:auto;display:grid;gap:16px}
+.eden-account-panel article{padding:16px;border:1px solid #dce5e8;border-radius:12px}
+.eden-planning{padding:18px;background:#e5f1f1;color:#164657;text-align:center}
+@media(max-width:700px){.eden-sidebar{position:fixed;left:0;top:0;z-index:40;width:220px;box-shadow:0 0 0 100vmax #102f4044}.eden-shell.sidebar-open>.eden-app{margin-left:0}.eden-shell.sidebar-open .topbar{padding-left:230px}}
