@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import "./App.css";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
+type ChatSuggestion = string;
 type TripRequest = {
   origin: string; destination: string; start_date: string; end_date: string;
   travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
@@ -32,6 +33,8 @@ export default function App() {
   const [screen, setScreen] = useState<"chat" | "workflow" | "plan">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([{ role: "assistant", content: greeting }]);
   const [input, setInput] = useState("");
+  const [suggestions, setSuggestions] = useState<ChatSuggestion[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [workflowRunning, setWorkflowRunning] = useState(false);
   const [error, setError] = useState("");
@@ -127,11 +130,13 @@ export default function App() {
     setLoading(true);
     try {
       const response = await fetch("http://127.0.0.1:8000/api/chat/coordinator", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: conversation }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: conversation, conversation_id: conversationId }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Eden could not reply (HTTP ${response.status}).`);
       if (typeof data.reply !== "string" || !data.reply.trim()) throw new Error("Eden returned an empty response. Please try again.");
+      if (typeof data.conversation_id === "string") setConversationId(data.conversation_id);
+      setSuggestions(Array.isArray(data.suggestions) ? data.suggestions.filter((item: unknown) => typeof item === "string").slice(0, 6) : []);
       setMessages(current => [...current, { role: "assistant", content: data.reply.trim() }]);
       if (data.trip_request) await runWorkflow(data.trip_request as TripRequest);
     } catch (err) {
@@ -146,6 +151,7 @@ export default function App() {
   function startNewChat() {
     if (loading || workflowRunning) return;
     setMessages([{ role: "assistant", content: greeting }]);
+    setConversationId(null); setSuggestions([]);
     setInput(""); setError(""); setEvents([]); setStatuses({}); setResult(null); setScreen("chat");
   }
 
@@ -179,8 +185,9 @@ export default function App() {
             <div ref={bottomRef} />
           </div>
           {error && <p className="error-note">{error}</p>}
-          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="I’m thinking of a weekend in the hills…" aria-label="Message Eden" disabled={loading} /><button type="submit" disabled={loading || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
-          <p className="conversation-hint">Just chat naturally. Eden will ask for anything else needed.</p>
+          {suggestions.length > 0 && !workflowRunning && <div className="chat-suggestions" aria-label="Suggested replies"><span className="suggestions-label">A FEW IDEAS</span><div className="suggestion-list">{suggestions.map((choice, index) => <button type="button" key={index} disabled={loading} onClick={() => setInput(choice)}>{choice}</button>)}</div></div>}
+          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden what you have in mind…" aria-label="Message Eden" disabled={loading} /><button type="submit" disabled={loading || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
+          <p className="conversation-hint">Your conversation is saved to help Eden plan this journey. You can skip personal preferences and type naturally.</p>
         </section>
       </section>}
 
