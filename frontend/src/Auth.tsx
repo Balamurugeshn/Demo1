@@ -1,3 +1,4 @@
+import { authenticatedFetch, sessionRequest } from "./session";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -5,7 +6,7 @@ export type User = {id:string;name:string;email:string;role:string;preferences:R
 export type AuthSession = {access_token:string;user:User};
 const base = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 export async function api(path:string, token:string, options:RequestInit = {}) {
-  const response = await fetch(base + "/api" + path, {...options, headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...options.headers}});
+  const response = await authenticatedFetch(base + "/api" + path, {...options, headers:{"Content-Type":"application/json",Authorization:"Bearer "+token,...options.headers}});
   const data = await response.json().catch(()=>({}));
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Request failed. Please try again.");
   return data;
@@ -14,11 +15,15 @@ export function LoginPage({onLogin}:{onLogin:(s:AuthSession)=>void}) {
   const [register,setRegister]=useState(false);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+  const remember=useRef<HTMLInputElement>(null);
   const google=useRef<HTMLDivElement>(null);
   const clientId=import.meta.env.VITE_GOOGLE_CLIENT_ID;
   async function submit(path:string, body:object) {
     setBusy(true);setError("");
-    try {onLogin(await api(path,"",{method:"POST",body:JSON.stringify(body)}));}
+    try {
+      const session=await sessionRequest(path.slice("/auth/".length), body, remember.current?.checked);
+      if (session) onLogin(session);
+    }
     catch(e){setError(e instanceof Error?e.message:"Sign-in failed.");}
     finally{setBusy(false);}
   }
@@ -41,7 +46,7 @@ export function LoginPage({onLogin}:{onLogin:(s:AuthSession)=>void}) {
     e.preventDefault();const f=new FormData(e.currentTarget);
     void submit(register?"/auth/register":"/auth/login",{email:f.get("email"),password:f.get("password"),...(register?{name:f.get("name")}:{})});
   }
-  return <main className="eden-auth"><section><h1>eden.</h1><p>Your next adventure starts here.</p><h2>{register?"Create your account":"Welcome back"}</h2><form onSubmit={handle}>{register&&<label>Name<input name="name" required maxLength={120}/></label>}<label>Email<input name="email" type="email" required autoComplete="email"/></label><label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete={register?"new-password":"current-password"}/></label><button className="primary-action" disabled={busy}>{register?"Create account":"Sign in"}</button></form><div ref={google}/>{!clientId&&<small>Google Sign-In is not configured yet.</small>}<button className="quiet-button" onClick={()=>{setRegister(!register);setError("");}}>{register?"Already registered? Sign in":"New to Eden? Create account"}</button>{error&&<p role="alert">{error}</p>}<small>Trip routes and budgets may be reviewed by authorized administrators for service monitoring.</small></section></main>;
+  return <main className="eden-auth"><section><h1>eden.</h1><p>Your next adventure starts here.</p><h2>{register?"Create your account":"Welcome back"}</h2><form onSubmit={handle}>{register&&<label>Name<input name="name" required maxLength={120}/></label>}<label>Email<input name="email" type="email" required autoComplete="email"/></label><label>Password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete={register?"new-password":"current-password"}/></label><label style={{display:"flex",alignItems:"center",gap:8,fontSize:14}}><input style={{width:"auto",height:"auto",margin:0}} type="checkbox" ref={remember} defaultChecked/>Keep me signed in for 7 days</label><button className="primary-action" disabled={busy}>{register?"Create account":"Sign in"}</button></form><div ref={google}/>{!clientId&&<small>Google Sign-In is not configured yet.</small>}<button className="quiet-button" onClick={()=>{setRegister(!register);setError("");}}>{register?"Already registered? Sign in":"New to Eden? Create account"}</button>{error&&<p role="alert">{error}</p>}<small>Trip routes and budgets may be reviewed by authorized administrators for service monitoring.</small></section></main>;
 }
 export function AccountPanel({session,onUpdate,onClose}:{session:AuthSession;onUpdate:(u:User)=>void;onClose:()=>void}){
  const [error,setError]=useState("");

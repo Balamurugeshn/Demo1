@@ -1,3 +1,4 @@
+import { authenticatedFetch, sessionRequest, setActive } from "./session";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 import "./Glass.css";
@@ -91,8 +92,47 @@ function downloadPlan(result: TripResult) {
 
 export default function App() {
   const [session,setSession]=useState<AuthSession|null>(null);
-  if(!session)return <LoginPage onLogin={setSession}/>;
-  return <Workspace key={session.user.id} session={session} onLogout={()=>setSession(null)} onUpdate={user=>setSession(s=>s?{...s,user}:null)}/>;
+  const [phase,setPhase]=useState<"checking"|"ready"|"offline"|"logout"|"failed">("checking");
+  const [attempt,setAttempt]=useState(0);
+  const accept=useCallback((value:AuthSession|null)=>{
+    setActive(value);
+    setSession(value);
+    setPhase("ready");
+  },[]);
+  useEffect(()=>{
+    let live=true;
+    function receive(event:Event) { setSession((event as CustomEvent).detail); }
+    function changed(event:StorageEvent) {
+      if(event.key==="eden-auth-change") window.location.reload();
+    }
+    window.addEventListener("eden-session",receive);
+    window.addEventListener("storage",changed);
+    sessionRequest("refresh").then(value=>{if(live) accept(value);})
+      .catch(()=>{if(live) setPhase("offline");});
+    return ()=>{
+      live=false;
+      window.removeEventListener("eden-session",receive);
+      window.removeEventListener("storage",changed);
+    };
+  },[attempt,accept]);
+  function notifyTabs(){
+    try { localStorage.setItem("eden-auth-change",String(Date.now())); } catch { /* storage disabled */ }
+  }
+  async function logout(){
+    setActive(null);
+    setSession(null);
+    setPhase("logout");
+    try { await sessionRequest("logout"); accept(null); notifyTabs(); }
+    catch { setPhase("failed"); }
+  }
+  if(phase!=="ready")return <main className="eden-auth" role="status"><h1>eden.</h1>
+    {phase==="checking" && <p>Checking your session…</p>}
+    {phase==="logout" && <p>Signing out…</p>}
+    {phase==="failed" && <><p>Sign-out couldn’t finish. Reconnect and try again.</p><button onClick={logout}>Retry sign-out</button></>}
+    {phase==="offline" && <><p>We couldn’t check your session. Please reconnect and try again.</p><button onClick={()=>{setPhase("checking");setAttempt(n=>n+1);}}>Retry</button><button onClick={logout}>Sign out</button></>}
+  </main>;
+  if(!session)return <LoginPage onLogin={value=>{accept(value);notifyTabs();}}/>;
+  return <Workspace key={session.user.id} session={session} onLogout={logout} onUpdate={user=>setSession(s=>s?{...s,user}:null)}/>;
 }
 
 function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=>void;onUpdate:(user:AuthSession["user"])=>void}) {
@@ -157,7 +197,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     setStatuses({});
     addEvent({ type: "message", from: "Eden · Coordinator", to: "Agent team", kind: "delegation", content: "The trip details are confirmed. I’m coordinating the specialist agents now and will bring their findings together into your travel plan." });
 
-    const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream${chatId ? "?conversation_id="+encodeURIComponent(chatId) : ""}`, {
+    const response = await authenticatedFetch(`${API_BASE_URL}/api/trips/plan/stream${chatId ? "?conversation_id="+encodeURIComponent(chatId) : ""}`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer "+session.access_token }, body: JSON.stringify(trip),
     });
     if (!response.ok || !response.body) {
@@ -213,7 +253,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     setError("");setLoading(true);setRetryAt(0);
     try {
       if(action.kind==="message"){
-        const response=await fetch(`${API_BASE_URL}/api/chat/coordinator`,{
+        const response=await authenticatedFetch(`${API_BASE_URL}/api/chat/coordinator`,{
           method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
           body:JSON.stringify(action.payload),
         });

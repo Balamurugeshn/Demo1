@@ -118,7 +118,11 @@ GEMINI_WEB_SEARCH_ENABLED=false
 
 Save as exactly `.env`, with no `.txt` extension. For public use, set `USER_AGENT` to an identifiable app name and real operator contact or website for map providers. Leave optional keys empty until configured.
 
-**How JWT works.** Eden hashes passwords with Argon2. Successful registration, password login or Google login issues an HS256 bearer token valid for 30 minutes. The browser uses it for API requests. You generate the signing secret once. Eden creates each access token. Changing the secret invalidates existing sessions. Never put a signing secret or access token in a Vite variable.
+**How JWT works.** Eden hashes passwords with Argon2. Successful registration, password login or Google login issues an HS256 bearer token valid for 30 minutes. The browser keeps this access token in memory for API requests. **Keep me signed in for 7 days** is checked by default for both password and Google login. Uncheck it on a shared device for a browser-session cookie and always sign out when finished. The browser can restore sessions after a restart depending on its settings. Eden never stores the password in browser storage.
+
+The frontend sends authentication requests through its same-origin [session function](frontend/api/session.js). Vite serves this endpoint during development and preview. On Vercel, deploy the entire frontend project including the `api/` directory and set `VITE_API_BASE_URL` for the function as well as the build. A static-only copy of `dist/` does not provide this endpoint. The function keeps a separate refresh credential in an HttpOnly, SameSite=Strict cookie (Secure on Vercel). On reload or access-token expiry it requests a fresh access token and current account details from Render. The refresh deadline is fixed at seven days from login. Sign-out removes this browser’s cookie. It does not centrally revoke previously issued tokens on other devices or any copied tokens before their expiry.
+
+You generate the signing secret once. Eden creates each access token. Changing the secret invalidates existing sessions. Never put a signing secret or access token in a Vite variable.
 
 Check settings without printing credentials, create the tables and start the API from `backend/`.
 
@@ -277,7 +281,7 @@ The start command applies outstanding migrations on each startup and stops if mi
 
 2. For Google login, add the same HTTPS frontend origin to the production OAuth web client’s **Authorized JavaScript origins**. Match scheme, host and port exactly. Omit paths, query strings and trailing slashes. Verify the production client ID matches on both hosts. Redeploy any host whose variables changed.
 3. For a custom domain, add its exact origin in both places. Authorize preview origins individually only when needed. Eden also allows the two local Vite origins in [main.py](backend/app/main.py). Review that setting before opening a sensitive deployment.
-4. Repeat step 6 in a private browser window on the Vercel site. In browser **Network**, ensure calls target your Render origin. Check sign-in, a real coordinator reply, the completed plan, chat history and download. An HTTP 200 on the streaming endpoint confirms the stream opened. Verify the final plan also arrives.
+4. Verify the Vercel function at `/api/session` is deployed. Repeat step 6 in a private browser window on the Vercel site. In browser **Network**, ensure calls target your Render origin. Check sign-in, reload the page and verify you remain signed in. Check a real coordinator reply, the completed plan, chat history and download. An HTTP 200 on the streaming endpoint confirms the stream opened. Verify the final plan also arrives.
 5. Compare the deployed commit in both dashboards with GitHub `main`. If auto-deploy is off, use **Manual Deploy → Deploy latest commit** on Render and deploy the current production commit on Vercel. A change on an unmerged branch may appear only in a preview.
 
 **Owner checklist before inviting users**
@@ -397,7 +401,7 @@ See [interactive schemas](http://127.0.0.1:8000/docs) with the local backend run
 | Google button missing, origin mismatch or 409 | Check both client IDs and the exact browser origin. Restart Vite or rebuild Vercel. Check test users. A pre-existing password account needs its original login method. |
 | `OPTIONS` returns 400 or browser reports CORS | Match the frontend origin in Render’s JSON array, without a path or trailing slash. Restart Render. Verify the frontend points at the intended API. |
 | Deployed site calls `127.0.0.1` or `/api/api` | Set Vercel’s production `VITE_API_BASE_URL` to the HTTPS API origin only and rebuild. |
-| 401 after working earlier | The token may have expired. Sign in again. The current frontend stores the session in memory, so refreshing may require login. |
+| 401 after working earlier | Check cookies are allowed and both deployments are current. A 401 from the session check before first login is normal. After seven days, sign in again. |
 | Gemini 429, busy 503 or upstream 502 | Check model availability, quota and logs. Allow transient demand to ease before retrying. A working health check does not test Gemini. |
 | Limited weather, route or attraction data | Check dates and add locality, city and country. Public map services may throttle requests. For missing fuel, supply one-way km, mileage and price per litre in chat. |
 | API works locally but production data differs | Compare database host, branch and database name privately. Check deployment commit IDs, migration logs and production environment scopes. |
