@@ -624,3 +624,16 @@ body { background: var(--cream); color: var(--ink); }
   border-left: 2px solid #159b94;
   background: rgba(21, 155, 148, 0.06);
 }
+
+.route-stop-card,.live-research-card {margin:24px 0;}
+.route-stop-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(225px,1fr));gap:12px;margin-top:18px}
+.route-stop-item {display:flex;gap:12px;align-items:flex-start;border:1px solid #dbe6df;border-radius:12px;padding:14px;background:#ffffffa8;}
+.route-stop-icon {font-size:23px;line-height:1.2;flex:none}
+.route-stop-item strong,.route-stop-item small,.route-stop-selected {display:block}
+.route-stop-item strong {font-size:14px;overflow-wrap:anywhere}
+.route-stop-item small {font-size:11px;color:#53736b;margin:6px 0}
+.route-stop-selected {font-size:11px;color:#246e5b;font-weight:700}
+.research-source-links {display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.research-source-links a {color:#246e5b;border:1px solid #c5ded2;border-radius:7px;padding:9px 12px;font-size:12px;text-decoration:none;overflow-wrap:anywhere;}
+.research-source-links a:hover {background:#e0f0e8}
+.research-query-list a {display:inline-block;padding:5px 9px;border:1px solid #dce8e2;border-radius:99px;margin:3px;color:#246e5b;text-decoration:none;font-size:11px}

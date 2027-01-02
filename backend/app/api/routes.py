@@ -170,6 +170,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
                 budget_data=state.get("budget", {}),
                 final_plan={
                     "places": state.get("places", []),
+                    "destination_research": state.get("destination_research", {}),
                     "routes": state.get("routes", []),
                     "intercity_route": state.get("intercity_route"),
                     "itinerary": state.get("itinerary", []),
@@ -266,7 +267,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                         summaries = {
                             "coordinator": "Validated the trip request and delegated the planning tasks.",
                             "weather": f"Weather service returned {len(state.get('weather', {}).get('forecast', []))} forecast entries for {payload.destination}." if state.get("weather", {}).get("forecast") else "Weather service returned no forecast; the workflow will continue without inventing weather data.",
-                            "destination": "Live attraction research is temporarily unavailable. I’ll continue with a partial plan, without inventing places or prices. 🌿" if state.get("destination_research", {}).get("status") == "unavailable" else f"Destination research found {state.get('destination_research', {}).get('places_found', 0)} attraction listings and {state.get('destination_research', {}).get('places_with_fee_information', 0)} with fee information.",
+                            "destination": "Live attraction research is temporarily unavailable. I’ll continue with a partial plan, without inventing places or prices. 🌿" if state.get("destination_research", {}).get("status") == "unavailable" else f"Destination research found {state.get('destination_research', {}).get('places_found', 0)} attraction listings and {state.get('destination_research', {}).get('places_with_fee_information', 0)} with fee information; {len(state.get('destination_research', {}).get('route_stops', []))} along-route candidates. Web research: {state.get('destination_research', {}).get('web_research', {}).get('status', 'disabled')}.",
                             "itinerary": f"Places service returned {len(state.get('places', []))} places and the itinerary service prepared {len(state.get('itinerary', []))} day entries.",
                             "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}, with an itemised explanation.",
                         }
@@ -277,7 +278,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                             next_node = order[next_index]
                             requests = {
                                 "weather": f"Retrieve the forecast for {payload.destination} between {payload.start_date} and {payload.end_date}.",
-                                "destination": f"Research {payload.destination}: find visitor attractions, available entry-fee information, opening hours and useful destination details. Do not invent missing prices.",
+                                "destination": f"Research {payload.destination} and the road from {payload.origin}: find attractions near the actual route, available entry fees and opening hours. Share grounded web research if enabled; never invent prices.",
                                 "itinerary": f"Use the researched destination places to prepare a day-by-day itinerary for {payload.destination}.",
                                 "budget": f"Use actual route distances and destination research to estimate costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}. Honor explicit whole-trip allowances: {payload.budget_preferences.model_dump(exclude_none=True)}. Explain every calculation and identify unknown prices.",
                             }

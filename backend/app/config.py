@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     database_url: str | None = None
     gemini_api_key: str | None = None
     gemini_model_id: str = "gemini-2.5-flash"
+    gemini_web_search_enabled: bool = False
+    gemini_web_search_model_id: str | None = None
     user_agent: str = "TravelPlanningMultiAgent/0.1 (local development)"
 
     model_config = SettingsConfigDict(

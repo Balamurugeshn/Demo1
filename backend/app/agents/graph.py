@@ -1,10 +1,13 @@
 from typing import Any, TypedDict
 import logging
+import asyncio
 
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
 
 from app.services.model import generate_itinerary
+from app.services.journey_research import search_route_attractions
+from app.services.web_research import research_web
 from app.services.places import search_attractions, search_city
 from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
@@ -20,6 +23,7 @@ class TravelState(TypedDict, total=False):
     destination_research: dict[str, Any]
     routes: list[dict[str, Any]]
     intercity_route: dict[str, Any] | None
+    route_endpoints: dict[str, Any]
     itinerary: list[dict[str, Any]]
     budget: dict[str, Any]
     agent_status: dict[str, str]
@@ -59,6 +63,37 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
         notes.append("Live attraction research is unavailable. Eden will continue with a partial plan; attraction names, ticket prices and opening hours have not been verified.")
     if not places and not unavailable:
         notes.append("No named attractions were returned by the destination search. This does not mean there are no attractions.")
+    places = [{**place, "stop_type": "destination"} for place in places]
+    intercity_route = None
+    endpoints = {}
+    route_stops = []
+    route_research_status = "unavailable"
+    try:
+        origin = await search_city(request["origin"])
+        destination = await search_city(request["destination"])
+        endpoints = {"origin": [origin["latitude"], origin["longitude"]],
+                     "destination": [destination["latitude"], destination["longitude"]]}
+        route = await get_route(tuple(endpoints["origin"]), tuple(endpoints["destination"]),
+                                request.get("vehicle_mode", "car"), include_geometry=True)
+        geometry = route.get("geometry") or []
+        intercity_route = {"from": request["origin"], "to": request["destination"],
+                           **{key: value for key, value in route.items() if key != "geometry"}}
+        if route["distance_km"] < 40:
+            route_research_status = "not_needed"
+        elif geometry:
+            route_stops = await search_route_attractions(geometry, route["distance_km"])
+            route_research_status = "completed"
+        else:
+            notes.append("Road geometry unavailable; intermediate attraction locations could not be verified.")
+    except HTTPException as exc:
+        logger.warning("Route research unavailable: HTTP %s", exc.status_code)
+        notes.append("Route or along-route attraction research was unavailable; no intermediate stop was invented.")
+    known_names = {place["name"].casefold() for place in places}
+    route_stops = [place for place in route_stops if place["name"].casefold() not in known_names]
+    places.extend(route_stops)
+    web = await asyncio.to_thread(research_web, request, places)
+    if web.get("status") == "unavailable":
+        notes.append("Optional web search could not return grounded sources; Eden will use available map data and labeled estimates.")
     fee_known = [place for place in places if place.get("fee") not in (None, "", "no", "0")]
     free_places = [place for place in places if str(place.get("fee", "")).casefold() == "no"]
     research = {
@@ -66,6 +101,9 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
         "status": "unavailable" if unavailable else "completed",
         "places_found": len(places),
         "places": places,
+        "route_stops": route_stops,
+        "route_research_status": route_research_status,
+        "web_research": web,
         "places_with_fee_information": len(fee_known),
         "explicitly_free_places": len(free_places),
         "paid_fee_details": [
@@ -80,6 +118,8 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
     return {
         "places": places,
         "destination_research": research,
+        "intercity_route": intercity_route,
+        "route_endpoints": endpoints,
         "agent_status": {**state.get("agent_status", {}), "destination": "unavailable" if unavailable else "completed"},
         "notes": notes,
     }
@@ -113,6 +153,8 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
             request.get("travel_group"),
             request.get("trip_vibe"),
             request.get("response_language", "English"),
+            state.get("destination_research", {}).get("web_research", {}),
+            state.get("intercity_route"),
         )
     else:
         # No verified locations: preserve the dates without asking Gemini to invent activities.
@@ -124,27 +166,41 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
         days = (request["end_date"] - request["start_date"]).days + 1
         itinerary = [{"day_number": day, "theme": theme, "activities": []}
                      for day in range(1, min(days, 31) + 1)]
+    # Keep intermediate stops on the outbound day, in road order; never route them as local hops.
+    en_route = {p["name"]: p for p in places if p.get("stop_type") == "en_route"}
+    itinerary = [day for day in itinerary if isinstance(day, dict)]
+    for day in itinerary:
+        activities = [a for a in day.get("activities", []) if isinstance(a, dict)]
+        stops = [a for a in activities if a.get("place") in en_route]
+        local = [a for a in activities if a.get("place") not in en_route]
+        day["activities"] = sorted(stops, key=lambda a: en_route[a["place"]]["route_progress"])[:2] + local if day.get("day_number") == 1 else local
     selected = _unique_itinerary_places(itinerary, places)
+    selected_stops = [p for p in selected if p.get("stop_type") == "en_route"]
+    local_places = [p for p in selected if p.get("stop_type") != "en_route"]
     routes: list[dict[str, Any]] = []
-    for first, second in zip(selected, selected[1:]):
+    for first, second in zip(local_places, local_places[1:]):
         try:
             route = await get_route((first["latitude"], first["longitude"]), (second["latitude"], second["longitude"]), mode)
             routes.append({"from": first["name"], "to": second["name"], **route})
         except HTTPException as exc:
             routes.append({"from": first["name"], "to": second["name"], "unavailable": True, "reason": str(exc.detail), "mode": mode})
-    intercity_route = None
-    routing_status = "unavailable"
+    intercity_route = state.get("intercity_route")
+    routing_status = "completed" if intercity_route else "unavailable"
     notes = list(state.get("notes", []))
     if not places and (request["end_date"] - request["start_date"]).days + 1 > 31:
         notes.append("Only the first 31 days of the unverified itinerary are shown.")
-    try:
-        origin = await search_city(request["origin"])
-        destination = await search_city(request["destination"])
-        route = await get_route((origin["latitude"], origin["longitude"]), (destination["latitude"], destination["longitude"]), mode)
-        intercity_route = {"from": request["origin"], "to": request["destination"], **route}
-        routing_status = "completed"
-    except HTTPException as exc:
-        notes.append(f"Intercity route unavailable: {exc.detail}")
+    # Retain direct return distance. Recalculate the actual outbound chain for selected stops.
+    endpoints = state.get("route_endpoints", {})
+    if intercity_route and selected_stops and endpoints:
+        points = [tuple(endpoints["origin"])] + [(p["latitude"], p["longitude"]) for p in selected_stops] + [tuple(endpoints["destination"])]
+        try:
+            legs = [await get_route(first, second, mode) for first, second in zip(points, points[1:])]
+            outbound = sum(leg["distance_km"] for leg in legs)
+            intercity_route = {**intercity_route, "outbound_distance_km": round(outbound, 2),
+                               "outbound_stops": [p["name"] for p in selected_stops]}
+        except HTTPException:
+            intercity_route = {**intercity_route, "detour_unavailable": True}
+            notes.append("Intermediate-stop driving distances could not be verified; the budget uses the direct road distance and excludes unknown detours.")
     return {"routes": routes, "intercity_route": intercity_route, "itinerary": itinerary, "agent_status": {**state["agent_status"], "itinerary": "completed", "routing": routing_status}, "notes": notes}
 
 
@@ -163,7 +219,8 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
         for route in state.get("routes", [])
         if isinstance(route, dict) and not route.get("unavailable")
     )
-    estimated_distance_km = (one_way_km * 2) + local_km
+    outbound_km = max(0.0, float(intercity.get("outbound_distance_km", one_way_km)))
+    estimated_distance_km = outbound_km + one_way_km + local_km
 
     preferences = request.get("budget_preferences") or {}
     food_override = preferences.get("food_total")
@@ -200,20 +257,34 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
         "Accommodation is excluded; add it separately for overnight trips.",
     ]
 
+    research = state.get("destination_research", {})
+    web = research.get("web_research", {})
+    fuel_quote = web.get("fuel_price_inr") if currency == "INR" else None
     if currency == "INR" and estimated_distance_km > 0:
         mileage_kmpl = 40 if vehicle_mode == "motorcycle" else 12
-        assumed_fuel_price = 105
+        assumed_fuel_price = fuel_quote["amount"] if fuel_quote else 105
+        fuel_description = f"source-reported price as of {fuel_quote['as_of']}" if fuel_quote else "indicative assumed fuel price"
         fuel_litres = estimated_distance_km / mileage_kmpl
         fuel_cost = round(fuel_litres * assumed_fuel_price)
         categories["fuel_estimate"] = fuel_cost
-        breakdown[1] = {"category": "Fuel", "amount": fuel_cost, "explanation": f"{estimated_distance_km:.1f} km total ÷ {mileage_kmpl} km/L assumed {vehicle_mode} mileage × ₹{assumed_fuel_price}/L indicative fuel price."}
+        breakdown[1] = {"category": "Fuel", "amount": fuel_cost, "explanation": f"{estimated_distance_km:.1f} km total ÷ {mileage_kmpl} km/L assumed {vehicle_mode} mileage × ₹{assumed_fuel_price}/L {fuel_description}."}
         assumptions.append(f"Fuel calculation: {estimated_distance_km:.1f} km ÷ {mileage_kmpl} km/L × ₹{assumed_fuel_price}/L.")
     elif currency == "INR":
         assumptions.append("Route distance unavailable, so fuel cost is excluded until routing succeeds.")
     else:
         assumptions.append("Fuel pricing is not estimated for this currency; no INR fuel rate has been applied.")
 
-    research = state.get("destination_research", {})
+    fee_quotes = web.get("entry_fees_inr", {}) if currency == "INR" else {}
+    selected = _unique_itinerary_places(state.get("itinerary", []), state.get("places", []))
+    known_fees = [(p["name"], fee_quotes[p["name"]]["amount"]) for p in selected if p["name"] in fee_quotes]
+    if known_fees:
+        categories["activities_estimate"] = round(sum(amount for _, amount in known_fees) * people, 2)
+        breakdown[2] = {"category": "Activities and entry fees", "amount": categories["activities_estimate"],
+                        "explanation": "Source-reported adult entry fees × traveller count: " + ", ".join(f"{name}: ₹{amount:g}" for name, amount in known_fees) + ". Unknown or special ticket prices are excluded."}
+    if intercity.get("detour_unavailable"):
+        assumptions.append("Extra road distance for intermediate stops is unknown and excluded.")
+    if web.get("status") == "grounded":
+        assumptions.append("Optional web research is source-linked, but published prices and opening hours may change. Verify before travel.")
     if research.get("status") == "unavailable":
         assumptions.append("Attraction research was unavailable. Ticket costs and unverified local travel are excluded; the total is a partial estimate, not a confirmed budget.")
     elif research:
@@ -231,8 +302,10 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
             "estimated_total": total,
             "user_budget": user_budget,
             "budget_preferences": preferences,
+            "web_research_status": web.get("status", "disabled"),
             "remaining_or_over_budget": round(user_budget - total, 2),
             "within_budget": total <= user_budget,
+            "partial_estimate": bool(intercity.get("detour_unavailable") or not intercity or research.get("status") == "unavailable" or any(p["name"] not in fee_quotes and str(p.get("fee", "")).casefold() != "no" for p in selected) or days > 1),
             "estimated_distance_km": round(estimated_distance_km, 2),
             "vehicle_mode": vehicle_mode,
             "categories": categories,
@@ -241,6 +314,7 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
             "destination_research_summary": {
                 "status": research.get("status", "unavailable"),
                 "places_found": research.get("places_found", 0),
+                "route_stops_found": len(research.get("route_stops", [])),
                 "places_with_fee_information": research.get("places_with_fee_information", 0),
                 "explicitly_free_places": research.get("explicitly_free_places", 0),
             },

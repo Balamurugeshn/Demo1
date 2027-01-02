@@ -114,19 +114,7 @@ async def _fetch_overpass(query: str) -> list[dict[str, Any]]:
     raise HTTPException(status_code=502, detail="OpenStreetMap attraction search is unavailable.") from last_error
 
 
-async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]:
-    key = (city.strip().casefold(), limit)
-    cached = _cached(_attraction_cache, key)
-    if cached is not None:
-        return cached
-    location = await search_city(city)
-    lat, lon = location["latitude"], location["longitude"]
-    # Search named attractions in a bounded area, with limited server runtime/output.
-    max_results = min(max(limit * 4, 12), 120)
-    query = f"""[out:json][timeout:12];
-      nwr["tourism"~"^(attraction|museum|gallery|viewpoint|zoo|theme_park)$"]["name"](around:10000,{lat},{lon});
-      out center tags {max_results};"""
-    elements = await _fetch_overpass(query)
+def _parse_attractions(elements: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     places: list[dict[str, Any]] = []
     seen: set[str] = set()
     for element in elements:
@@ -137,9 +125,15 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
             continue
         name = tags.get("name")
         category = tags.get("tourism")
+        if not isinstance(category, str):
+            category = ""
+        if category not in TOURISM_CATEGORIES and tags.get("amenity") == "place_of_worship":
+            category = "place_of_worship"
+        elif category not in TOURISM_CATEGORIES and tags.get("historic"):
+            category = "historic"
         center = element.get("center", element)
         if (
-            not isinstance(name, str) or not name or not isinstance(category, str) or category not in TOURISM_CATEGORIES
+            not isinstance(name, str) or not name or not isinstance(category, str) or category not in TOURISM_CATEGORIES | {"place_of_worship", "historic"}
             or name.casefold() in seen or not isinstance(center, dict) or "lat" not in center or "lon" not in center
         ):
             continue
@@ -162,8 +156,28 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
             "website": tags.get("website") or tags.get("contact:website"),
             "address": ", ".join(part for part in [tags.get("addr:street"), tags.get("addr:city")] if part) or None,
             "source": "OpenStreetMap",
+            "has_wikidata": bool(tags.get("wikidata")),
         })
         if len(places) >= limit:
             break
+    return places
+
+
+async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]:
+    key = (city.strip().casefold(), limit)
+    cached = _cached(_attraction_cache, key)
+    if cached is not None:
+        return cached
+    location = await search_city(city)
+    lat, lon = location["latitude"], location["longitude"]
+    # Search named attractions in a bounded area, with limited server runtime/output.
+    max_results = min(max(limit * 4, 12), 120)
+    query = f"""[out:json][timeout:12];
+      (nwr["tourism"~"^(attraction|museum|gallery|viewpoint|zoo|theme_park)$"]["name"](around:10000,{lat},{lon});
+      nwr["amenity"="place_of_worship"]["name"]["wikidata"](around:10000,{lat},{lon});
+      nwr["historic"]["name"]["wikidata"](around:10000,{lat},{lon}););
+      out center tags {max_results};"""
+    elements = await _fetch_overpass(query)
+    places = _parse_attractions(elements, limit)
     _remember(_attraction_cache, key, places)
     return places
