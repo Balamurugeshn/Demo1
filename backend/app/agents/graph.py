@@ -1,4 +1,5 @@
 from typing import Any, TypedDict
+import re
 
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
@@ -13,6 +14,7 @@ class TravelState(TypedDict, total=False):
     request: dict[str, Any]
     weather: dict[str, Any]
     places: list[dict[str, Any]]
+    destination_research: dict[str, Any]
     routes: list[dict[str, Any]]
     intercity_route: dict[str, Any] | None
     itinerary: list[dict[str, Any]]
@@ -38,6 +40,34 @@ async def weather_agent(state: TravelState) -> dict[str, Any]:
         }
 
 
+async def destination_research_agent(state: TravelState) -> dict[str, Any]:
+    """Research destination attractions and expose sourced visitor-cost clues."""
+    request = state["request"]
+    places = await search_attractions(request["destination"])
+    fee_known = [place for place in places if place.get("fee") not in (None, "", "no", "0")]
+    free_places = [place for place in places if str(place.get("fee", "")).casefold() == "no"]
+    research = {
+        "destination": request["destination"],
+        "places_found": len(places),
+        "places": places,
+        "places_with_fee_information": len(fee_known),
+        "explicitly_free_places": len(free_places),
+        "paid_fee_details": [
+            {"name": place["name"], "fee": place.get("fee"), "charge": place.get("charge"), "source": place.get("source", "OpenStreetMap")}
+            for place in fee_known
+        ],
+        "limitations": [
+            "Attraction listings and fee tags come from OpenStreetMap and may be incomplete or outdated.",
+            "No ticket amount is assumed when a verified numeric fee is unavailable.",
+        ],
+    }
+    return {
+        "places": places,
+        "destination_research": research,
+        "agent_status": {**state.get("agent_status", {}), "destination": "completed"},
+    }
+
+
 def _unique_itinerary_places(itinerary: list[dict[str, Any]], places: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_name = {place["name"].casefold(): place for place in places}
     selected: list[dict[str, Any]] = []
@@ -54,7 +84,7 @@ def _unique_itinerary_places(itinerary: list[dict[str, Any]], places: list[dict[
 async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     request = state["request"]
     mode = request.get("vehicle_mode", "car")
-    places = await search_attractions(request["destination"])
+    places = state.get("places", [])
     itinerary = generate_itinerary(
         request["destination"],
         request["start_date"].isoformat(),
@@ -85,22 +115,17 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
         routing_status = "completed"
     except HTTPException as exc:
         notes.append(f"Intercity route unavailable: {exc.detail}")
-    return {"places": places, "routes": routes, "intercity_route": intercity_route, "itinerary": itinerary, "agent_status": {**state["agent_status"], "itinerary": "completed", "routing": routing_status}, "notes": notes}
+    return {"routes": routes, "intercity_route": intercity_route, "itinerary": itinerary, "agent_status": {**state["agent_status"], "itinerary": "completed", "routing": routing_status}, "notes": notes}
 
 
 async def budget_agent(state: TravelState) -> dict[str, Any]:
-    """Estimate trip costs from traveller count, duration, route distance and vehicle type.
-
-    Prices are indicative INR assumptions, not live fuel, ticket or restaurant quotes.
-    """
+    """Build an explainable estimate from route, traveller, duration and researched destination data."""
     request = state["request"]
     days = max(1, (request["end_date"] - request["start_date"]).days + 1)
     people = max(1, int(request.get("travelers", 1)))
     vehicle_mode = request.get("vehicle_mode", "car")
     currency = request.get("currency", "INR").upper()
 
-    # Use actual routing results when available. The origin-to-destination leg is
-    # treated as a return journey; itinerary legs are added as local travel.
     intercity = state.get("intercity_route") or {}
     one_way_km = max(0.0, float(intercity.get("distance_km") or 0))
     local_km = sum(
@@ -117,32 +142,36 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
         "miscellaneous_estimate": 100 * people * days,
         "accommodation_estimate": 0,
     }
+    breakdown = [
+        {"category": "Food", "amount": categories["food_estimate"], "explanation": f"₹350 × {people} traveller(s) × {days} day(s), an indicative modest meal allowance."},
+        {"category": "Fuel", "amount": 0, "explanation": "Waiting for a verified route distance; fuel is not guessed."},
+        {"category": "Activities and entry fees", "amount": 0, "explanation": "Only verified numeric attraction fees can be included. Unknown prices are excluded, not invented."},
+        {"category": "Miscellaneous", "amount": categories["miscellaneous_estimate"], "explanation": f"₹100 × {people} traveller(s) × {days} day(s) for small incidental expenses."},
+        {"category": "Accommodation", "amount": 0, "explanation": "Excluded unless accommodation is requested and researched."},
+    ]
     assumptions = [
         "Estimates are indicative planning figures, not live prices or confirmed quotes.",
-        "Food allowance assumes a modest ₹350 per person per day.",
-        "Paid attraction tickets are excluded because verified entry prices are not available.",
+        "Food allowance assumes ₹350 per person per day.",
+        "Miscellaneous allowance assumes ₹100 per person per day.",
         "Accommodation is excluded; add it separately for overnight trips.",
     ]
 
     if currency == "INR" and estimated_distance_km > 0:
         mileage_kmpl = 40 if vehicle_mode == "motorcycle" else 12
-        assumed_fuel_price = 105  # indicative ₹/litre; not a live petrol price
+        assumed_fuel_price = 105
         fuel_litres = estimated_distance_km / mileage_kmpl
-        categories["fuel_estimate"] = round(fuel_litres * assumed_fuel_price)
-        assumptions.append(
-            f"Fuel uses {estimated_distance_km:.1f} km estimated total distance, "
-            f"{mileage_kmpl} km/L assumed {vehicle_mode} mileage and ₹{assumed_fuel_price}/L "
-            "indicative fuel price."
-        )
+        fuel_cost = round(fuel_litres * assumed_fuel_price)
+        categories["fuel_estimate"] = fuel_cost
+        breakdown[1] = {"category": "Fuel", "amount": fuel_cost, "explanation": f"{estimated_distance_km:.1f} km total ÷ {mileage_kmpl} km/L assumed {vehicle_mode} mileage × ₹{assumed_fuel_price}/L indicative fuel price."}
+        assumptions.append(f"Fuel calculation: {estimated_distance_km:.1f} km ÷ {mileage_kmpl} km/L × ₹{assumed_fuel_price}/L.")
     elif currency == "INR":
-        assumptions.append(
-            "A route distance was unavailable, so fuel cost is not guessed; check the route before travelling."
-        )
+        assumptions.append("Route distance unavailable, so fuel cost is excluded until routing succeeds.")
     else:
-        assumptions.append(
-            "Fuel pricing is not estimated for this currency yet; no INR fuel rate has been applied."
-        )
+        assumptions.append("Fuel pricing is not estimated for this currency; no INR fuel rate has been applied.")
 
+    research = state.get("destination_research", {})
+    if research:
+        assumptions.append(f"Destination research found {research.get('places_found', 0)} attraction listings; fee data is available for {research.get('places_with_fee_information', 0)}. Ticket amounts are excluded unless numeric and verified.")
     if not intercity:
         assumptions.append("Origin-to-destination routing was unavailable; the estimate excludes that travel leg.")
     if not state.get("routes"):
@@ -160,7 +189,13 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
             "estimated_distance_km": round(estimated_distance_km, 2),
             "vehicle_mode": vehicle_mode,
             "categories": categories,
+            "breakdown": breakdown,
             "assumptions": assumptions,
+            "destination_research_summary": {
+                "places_found": research.get("places_found", 0),
+                "places_with_fee_information": research.get("places_with_fee_information", 0),
+                "explicitly_free_places": research.get("explicitly_free_places", 0),
+            },
         },
         "agent_status": {**state.get("agent_status", {}), "budget": "completed"},
     }
@@ -169,11 +204,13 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
 builder = StateGraph(TravelState)
 builder.add_node("coordinator", coordinator_agent)
 builder.add_node("weather", weather_agent)
+builder.add_node("destination", destination_research_agent)
 builder.add_node("itinerary", itinerary_agent)
 builder.add_node("budget", budget_agent)
 builder.add_edge(START, "coordinator")
 builder.add_edge("coordinator", "weather")
-builder.add_edge("weather", "itinerary")
+builder.add_edge("weather", "destination")
+builder.add_edge("destination", "itinerary")
 builder.add_edge("itinerary", "budget")
 builder.add_edge("budget", END)
 travel_graph = builder.compile()
