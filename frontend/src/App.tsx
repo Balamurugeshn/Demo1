@@ -14,7 +14,7 @@ type ChatSuggestion = string;
 type ChatPayload = {
   messages: ChatMessage[];
   conversation_id: string | null;
-  budget_review?: {estimated_total: number; categories: Record<string, number>; trip_request: TripRequest | null};
+  budget_review?: {estimated_total: number; categories: Record<string, number>; fuel_estimate_status: "estimated" | "unavailable"; estimated_distance_km: number | null; trip_request: TripRequest | null};
 };
 type RetryAction = {kind: "message"; payload: ChatPayload} | {kind: "plan"; trip: TripRequest; chatId: string | null};
 
@@ -34,6 +34,7 @@ type TripRequest = {
   origin: string; destination: string; start_date: string; end_date: string;
   travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
   budget_preferences?: { food_total?: number | null; miscellaneous_total?: number | null };
+  estimated_one_way_km?: number | null; mileage_kmpl?: number | null; fuel_price_per_litre?: number | null;
   travel_group?: string | null; trip_vibe?: string | null; response_language?: "Tamil" | "Tanglish" | "English";
 };
 type WorkflowEvent = {
@@ -47,7 +48,7 @@ type TripResult = {
   intercity_route?: Record<string, any> | null;
   destination_research?: { route_stops?: Array<{ name: string; category: string; distance_from_route_km: number; route_progress: number }>; route_research_status?: string; web_research?: { status: string; checked_on?: string; search_queries?: string[]; sources?: Array<{ title: string; url: string }> } };
   itinerary: Array<{ day_number: number; theme?: string; activities: Array<{ time?: string; place?: string; activity?: string }> }>;
-  budget: { estimated_total?: number; user_budget?: number; currency?: string; within_budget?: boolean; partial_estimate?: boolean; estimated_distance_km?: number; vehicle_mode?: string; categories?: Record<string, number>; breakdown?: Array<{ category: string; amount: number; explanation: string }>; assumptions?: string[]; destination_research_summary?: { status?: string; places_found?: number; places_with_fee_information?: number; explicitly_free_places?: number } };
+  budget: { estimated_total?: number; user_budget?: number; currency?: string; within_budget?: boolean; partial_estimate?: boolean; estimated_distance_km?: number | null; distance_source?: string; fuel_estimate_status?: "estimated" | "unavailable"; vehicle_mode?: string; categories?: Record<string, number>; breakdown?: Array<{ category: string; amount: number | null; explanation: string }>; assumptions?: string[]; destination_research_summary?: { status?: string; places_found?: number; places_with_fee_information?: number; explicitly_free_places?: number } };
   notes?: string[];
 };
 
@@ -61,13 +62,26 @@ function dateLabel(value?: string) {
   return new Date(value + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+function fuelUnavailable(budget: TripResult["budget"]) {
+  return budget.fuel_estimate_status === "unavailable" || !(Number(budget.categories?.fuel_estimate) > 0);
+}
+function displayCategories(budget: TripResult["budget"]): Record<string, number | null> {
+  return { ...budget.categories, fuel_estimate: fuelUnavailable(budget) ? null : budget.categories!.fuel_estimate };
+}
+function distanceDescription(budget: TripResult["budget"]) {
+  const km = budget.estimated_distance_km;
+  if (!km || km <= 0) return "Travel distance not available";
+  const label = budget.distance_source === "coordinate_estimate" ? " (approximate, from map coordinates)" : budget.distance_source === "traveler_estimate" ? " (traveler estimate)" : "";
+  return `Estimated travel distance: ${km.toLocaleString("en-IN")} km${label}`;
+}
 function downloadPlan(result: TripResult) {
   const lines = ["EDEN • YOUR TRAVEL PLAN", result.origin + " → " + result.destination,
     result.start_date + " – " + result.end_date, result.travelers + " traveller(s) · " + result.vehicle_mode,
     "", ...result.itinerary.flatMap(day => ["DAY " + day.day_number + " — " + (day.theme || ""),
       ...day.activities.map(a => [a.time, a.place, a.activity].filter(Boolean).join(" · ")), ""]),
-    "BUDGET ESTIMATE: " + (result.budget.currency || "INR") + " " + (result.budget.estimated_total ?? "Unknown"),
-    ...Object.entries(result.budget.categories || {}).map(([k,v]) => k.replace(/_/g," ") + ": " + v),
+    (fuelUnavailable(result.budget) ? "KNOWN EXPENSES SUBTOTAL (fuel not included): " : "BUDGET ESTIMATE: ") + (result.budget.currency || "INR") + " " + (result.budget.estimated_total ?? "Unknown"),
+    distanceDescription(result.budget),
+    ...Object.entries(displayCategories(result.budget)).map(([k,v]) => k.replace(/_/g," ") + ": " + (v ?? "Not estimated")),
     "", "NOTES", ...(result.notes || []), ...(result.budget.assumptions || []),
     "", "SOURCES", ...(result.destination_research?.web_research?.sources || []).map(s => s.title + " — " + s.url)];
   const url = URL.createObjectURL(new Blob([lines.join("\n")], {type:"text/plain;charset=utf-8"}));
@@ -188,7 +202,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
       setWorkflowRunning(false);
       setScreen("plan");
       setHistoryVersion(n=>n+1);
-      setMessages(current => [...current, { role: "assistant", content: "Your travel plan is ready! I’ve brought the team’s findings together. Have a look at your journey ✨" }]);
+      setMessages(current => [...current, { role: "assistant", content: fuelUnavailable(finalResult.budget) ? "Your travel plan is ready, but fuel is not included yet. You can add fuel details from the budget card to complete the estimate. 💚" : "Your travel plan is ready! I’ve brought the team’s findings together. Have a look at your journey ✨" }]);
     } else {
       throw friendlyFailure(502,null);
     }
@@ -239,7 +253,9 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
       messages:conversation,conversation_id:conversationId,
       budget_review:result&&result.budget?.estimated_total!==undefined?{
         estimated_total:result.budget.estimated_total,
-        categories:result.budget.categories||{},trip_request:lastTripRef.current,
+        categories:Object.fromEntries(Object.entries(result.budget.categories||{}).filter(([k]) => k !== "fuel_estimate" || !fuelUnavailable(result.budget))),
+        estimated_distance_km:result.budget.estimated_distance_km || null,
+        fuel_estimate_status:fuelUnavailable(result.budget)?"unavailable":"estimated",trip_request:lastTripRef.current,
       }:undefined,
     }});
   }
@@ -265,6 +281,14 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     const currency = result.budget?.currency || "INR";
     const amount = (value: number) => `${currency === "INR" ? "₹" : currency + " "}${value.toLocaleString("en-IN")}`;
     const estimated = amount(Number(result.budget?.estimated_total || 0));
+    if (fuelUnavailable(result.budget)) {
+      const distance = result.budget.estimated_distance_km;
+      setMessages(current => [...current, {role:"assistant", content: distance && distance > 0
+        ? `Fuel is not included in the ${estimated} subtotal. 💚 What fuel price per litre should I use? You can also share your vehicle's mileage.`
+        : `Fuel is not included in the ${estimated} subtotal because I couldn't get the road distance. 💚 Approximately how many kilometres is the one-way drive? If you know your vehicle's mileage and fuel price per litre, share those too.`}]);
+      setInput(""); setSuggestions([]); setChatExpanded(false); setScreen("chat");
+      return;
+    }
     const food = amount(Number(result.budget?.categories?.food_estimate || 0));
     const miscellaneous = amount(Number(result.budget?.categories?.miscellaneous_estimate || 0));
     setMessages(current => [...current, { role: "assistant", content: `Let’s review the trip estimate together 😊\n\nThe current estimate is ${estimated}, including ${food} for food and ${miscellaneous} for miscellaneous expenses. Tell me which allowance you’d like to adjust, or if you’re open to changing the itinerary. I’ll recalculate after you confirm. 💚` }]);
@@ -394,7 +418,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
           </section>}
           {result.destination_research?.web_research?.status === "unavailable" && <p className="budget-research-note">Live web research unavailable; existing map data and indicative estimates used.</p>}
           <div className="plan-bottom-grid"><section className="insight-card weather-card"><span className="eyebrow">A LITTLE WEATHER CHECK</span><h3>Weather outlook</h3><p>{result.weather?.city || result.destination}</p>{result.weather?.forecast?.length ? result.weather.forecast.map((day: any) => <div className="weather-row" key={day.date}><span>{dateLabel(day.date)}</span><strong>{day.temperature_max_c}° / {day.temperature_min_c}°C</strong></div>) : <p className="muted">Forecast data is currently unavailable for these dates.</p>}</section>
-            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget && !result.budget?.partial_estimate && result.budget?.destination_research_summary?.status !== "unavailable" ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? ((result.budget?.partial_estimate || result.budget?.destination_research_summary?.status === "unavailable") ? "Partial estimate · some costs unknown" : "Within your budget") : "Over the planned budget"}</span>{result.budget?.estimated_distance_km !== undefined && <p className="budget-distance">Estimated travel distance: {result.budget.estimated_distance_km} km · {result.vehicle_mode === "motorcycle" ? "🏍️ Motorcycle" : "🚗 Car"}</p>}{result.budget?.categories && <div className="budget-breakdown">{Object.entries(result.budget.categories).map(([key, amount]) => <div className="budget-breakdown-row" key={key}><span>{({ food_estimate: "Food", fuel_estimate: "Fuel", activities_estimate: "Activities", miscellaneous_estimate: "Miscellaneous", accommodation_estimate: "Accommodation" } as Record<string, string>)[key] || key.replace(/_/g, " ")}</span><strong>₹{Number(amount).toLocaleString("en-IN")}</strong></div>)}</div>}{result.budget.breakdown?.length ? <div className="budget-explanation"><h4>How Eden calculated this estimate</h4>{result.budget.breakdown.map(item => <div className="budget-explanation-row" key={item.category}><strong>{item.category} · ₹{Number(item.amount).toLocaleString("en-IN")}</strong><p>{item.explanation}</p></div>)}</div> : null}{result.budget.destination_research_summary && <p className="budget-research-note">📍 {result.budget.destination_research_summary.status === "unavailable" ? "Live destination research unavailable; ticket prices not verified." : `Destination research: ${result.budget.destination_research_summary.places_found || 0} places found; fee information available for ${result.budget.destination_research_summary.places_with_fee_information || 0}.`}</p>}<div className="budget-next-step"><p>{result.budget?.within_budget ? "Want to spend less or adjust an allowance? We can refine the estimate together. 🤝" : "That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝"}</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>Discuss my budget with Eden <span>↗</span></button></div>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
+            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>{fuelUnavailable(result.budget) ? "Known expenses subtotal (fuel not included)" : "Estimated trip cost"} · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget && !fuelUnavailable(result.budget) && !result.budget?.partial_estimate && result.budget?.destination_research_summary?.status !== "unavailable" ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? (fuelUnavailable(result.budget) ? "Partial estimate · fuel not included" : (result.budget?.partial_estimate || result.budget?.destination_research_summary?.status === "unavailable") ? "Partial estimate · some costs unknown" : "Within your budget") : "Over the planned budget"}</span>{<p className="budget-distance">{distanceDescription(result.budget)} · {result.vehicle_mode === "motorcycle" ? "🏍️ Motorcycle" : "🚗 Car"}</p>}{result.budget?.categories && <div className="budget-breakdown">{Object.entries(displayCategories(result.budget)).map(([key, amount]) => <div className="budget-breakdown-row" key={key}><span>{({ food_estimate: "Food", fuel_estimate: "Fuel", activities_estimate: "Activities", miscellaneous_estimate: "Miscellaneous", accommodation_estimate: "Accommodation" } as Record<string, string>)[key] || key.replace(/_/g, " ")}</span><strong>{amount === null ? "Not estimated" : `₹${amount.toLocaleString("en-IN")}`}</strong></div>)}</div>}{result.budget.breakdown?.length ? <div className="budget-explanation"><h4>How Eden calculated this estimate</h4>{result.budget.breakdown.map(item => <div className="budget-explanation-row" key={item.category}><strong>{item.category} · {item.amount === null || (item.category === "Fuel" && fuelUnavailable(result.budget)) ? "Not estimated" : `₹${item.amount.toLocaleString("en-IN")}`}</strong><p>{item.explanation}</p></div>)}</div> : null}{result.budget.destination_research_summary && <p className="budget-research-note">📍 {result.budget.destination_research_summary.status === "unavailable" ? "Live destination research unavailable; ticket prices not verified." : `Destination research: ${result.budget.destination_research_summary.places_found || 0} places found; fee information available for ${result.budget.destination_research_summary.places_with_fee_information || 0}.`}</p>}<div className="budget-next-step"><p>{fuelUnavailable(result.budget) ? "Add your approximate travel distance or fuel price to complete the fuel estimate." : result.budget?.within_budget ? "Want to spend less or adjust an allowance? We can refine the estimate together. 🤝" : "That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝"}</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>{fuelUnavailable(result.budget) ? "Add fuel details with Eden" : "Discuss my budget with Eden"} <span>↗</span></button></div>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
           {result.notes?.length ? <div className="plan-notes"><strong>A note from Eden</strong>{result.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
           <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button>{admin&&events.length>0&&<button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button>}</div>
         </div>

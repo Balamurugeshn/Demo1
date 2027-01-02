@@ -5,8 +5,9 @@ import type { AuthSession } from "./Auth";
 type Budget = {
   estimated_total?: number;
   partial_estimate?: boolean;
+  fuel_estimate_status?: "estimated" | "unavailable";
   categories?: Record<string, number>;
-  breakdown?: { category: string; amount: number; explanation: string }[];
+  breakdown?: { category: string; amount: number | null; explanation: string }[];
   assumptions?: string[];
   destination_research_summary?: { status?: string };
 };
@@ -27,11 +28,14 @@ function money(value: unknown, currency: string) {
   try { return new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: 2 }).format(value); }
   catch { return currency + " " + value.toLocaleString("en-IN"); }
 }
+function fuelMissing(budget: Budget) {
+  return budget.fuel_estimate_status === "unavailable" || !(Number(budget.categories?.fuel_estimate) > 0);
+}
 function budgetState(row: Row) {
   const estimate = row.budget.estimated_total;
   if (!isAmount(estimate) || !isAmount(row.trip.budget)) return "unknown";
   if (estimate > row.trip.budget) return "over";
-  if (row.budget.partial_estimate || row.budget.destination_research_summary?.status === "unavailable") return "partial";
+  if (fuelMissing(row.budget) || row.budget.partial_estimate || row.budget.destination_research_summary?.status === "unavailable") return "partial";
   return "within";
 }
 function agentState(value?: string) {
@@ -65,7 +69,7 @@ function TripCard({row, onUser}: {row: Row; onUser: (id: string) => void}) {
   const estimate = budget.estimated_total;
   const used = isAmount(estimate) && trip.budget > 0 ? estimate / trip.budget * 100 : null;
   const difference = isAmount(estimate) && isAmount(trip.budget) ? trip.budget - estimate : null;
-  const partial = budget.partial_estimate || budget.destination_research_summary?.status === "unavailable";
+  const partial = fuelMissing(budget) || budget.partial_estimate || budget.destination_research_summary?.status === "unavailable";
   return <article className="admin-trip-card glass-surface">
     <header className="admin-trip-head">
       <button className="admin-user-link" onClick={() => onUser(user.id)} title="Filter trips by this traveler">
@@ -85,7 +89,7 @@ function TripCard({row, onUser}: {row: Row; onUser: (id: string) => void}) {
       {partial && <p className="admin-note">Some costs are unpriced. The final cost may be higher.</p>}
     </div>
     <div className="admin-agent-list"><h4>Saved agent results</h4><div>{agents.map(([key,label,symbol])=>{const status=agentState(row.agent_status[key]);return <div className="admin-agent" key={key}><span className="admin-agent-icon" aria-hidden="true">{symbol}</span><span><strong>{label}</strong><small className={status.tone}>{status.label}</small></span></div>})}</div></div>
-    {(Object.keys(budget.categories || {}).length > 0 || !!budget.breakdown?.length || !!budget.assumptions?.length) && <details className="admin-details"><summary>Cost breakdown & assumptions</summary>{Object.entries(budget.categories || {}).map(([key,value])=><div className="admin-category" key={key}><span>{categories[key] || key.replace(/_/g," ")}</span><strong>{money(value,trip.currency)}</strong></div>)}{budget.breakdown?.map((item,i)=><div className="admin-explanation" key={i}><strong>{item.category} · {money(item.amount,trip.currency)}</strong><p>{item.explanation}</p></div>)}{budget.assumptions?.map((note,i)=><p className="admin-note" key={i}>• {note}</p>)}</details>}
+    {(Object.keys(budget.categories || {}).length > 0 || !!budget.breakdown?.length || !!budget.assumptions?.length) && <details className="admin-details"><summary>Cost breakdown & assumptions</summary>{Object.entries({...budget.categories, fuel_estimate: fuelMissing(budget) ? null : budget.categories?.fuel_estimate}).map(([key,value])=><div className="admin-category" key={key}><span>{categories[key] || key.replace(/_/g," ")}</span><strong>{key === "fuel_estimate" && fuelMissing(budget) ? "Not estimated" : money(value,trip.currency)}</strong></div>)}{budget.breakdown?.map((item,i)=><div className="admin-explanation" key={i}><strong>{item.category} · {item.category === "Fuel" && fuelMissing(budget) ? "Not estimated" : money(item.amount,trip.currency)}</strong><p>{item.explanation}</p></div>)}{budget.assumptions?.map((note,i)=><p className="admin-note" key={i}>• {note}</p>)}</details>}
   </article>;
 }
 export default function AdminDashboard({session,onClose}: {session: AuthSession; onClose: () => void}) {

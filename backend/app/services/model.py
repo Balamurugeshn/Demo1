@@ -107,6 +107,13 @@ def _confirmation_copy(draft: dict, preferences: dict) -> tuple[str, list[str]]:
             values.append(f"{label}: {prefix}{preferences[key]:g}")
     if draft.get("budget") is not None:
         values.append(f"{labels[2]}: {prefix}{draft['budget']:g}")
+    for key, en, ta, unit in (
+        ("estimated_one_way_km", "One-way distance", "ஒருவழி தூரம்", "km"),
+        ("mileage_kmpl", "Mileage", "மைலேஜ்", "km/L"),
+        ("fuel_price_per_litre", "Fuel price", "எரிபொருள் விலை", f"{prefix}/L"),
+    ):
+        if draft.get(key) is not None:
+            values.append(f"{ta if language == 'Tamil' else en}: {draft[key]:g} {unit}")
     summary = " · ".join(values)
     if language == "Tamil":
         return (f"சரி! 🌿 {summary}. இது முழுப் பயணத்திற்கான ஒதுக்கீடு. செலவுகளை மீண்டும் கணக்கிடலாமா?", ["ஆம், திட்டத்தை புதுப்பிக்கவும்"])
@@ -128,6 +135,15 @@ def _coordinator_decision(
         for key in TripPlanRequest.model_fields:
             if key != "budget_preferences" and candidate.get(key) is not None:
                 draft[key] = candidate[key]
+
+    # A previously supplied distance or mileage must not survive a changed route/vehicle.
+    if any(previous.get(key) is not None and draft.get(key) != previous[key] for key in ("origin", "destination")):
+        if not isinstance(candidate, dict) or candidate.get("estimated_one_way_km") is None:
+            draft.pop("estimated_one_way_km", None)
+    if previous.get("vehicle_mode") is not None and draft.get("vehicle_mode") != previous["vehicle_mode"]:
+        for key in ("mileage_kmpl", "fuel_price_per_litre"):
+            if not isinstance(candidate, dict) or candidate.get(key) is None:
+                draft.pop(key, None)
 
     old_preferences = dict(context.get("preferences") or previous.get("budget_preferences") or {})
     preferences = dict(old_preferences)
@@ -183,6 +199,16 @@ def _coordinator_decision(
                     "Tamil": "செலவைக் குறைக்க உணவு அல்லது இதர செலவுகளுக்கு எவ்வளவு ஒதுக்க விரும்புகிறீர்கள்? 🌿",
                     "Tanglish": "Budget-a reduce panna food illa miscellaneous-ku evlo total allocate pannalam? 🌿",
                 }.get(language, "Let's make a specific change first. What total food or miscellaneous allowance would you prefer, or which part of the trip may I change? 🌿")
+                if budget_review and budget_review.get("fuel_estimate_status") == "unavailable":
+                    reply = {
+                        "Tamil": "ஒருவழி சாலை தூரம் எத்தனை கி.மீ.? தெரிந்தால் மைலேஜ் மற்றும் எரிபொருள் விலையையும் சொல்லுங்கள். 🌿",
+                        "Tanglish": "One-way road distance approx evlo km? Mileage, fuel price therinja sollunga. 🌿",
+                    }.get(language, "What is your approximate one-way road distance in km? If you know your mileage and fuel price per litre, share those too. 🌿")
+                    if budget_review.get("estimated_distance_km"):
+                        reply = {
+                            "Tamil": "ஒரு லிட்டர் எரிபொருள் விலை என்ன? தெரிந்தால் வாகனத்தின் மைலேஜையும் சொல்லுங்கள். 🌿",
+                            "Tanglish": "Fuel price per litre evlo? Mileage therinja athayum sollunga. 🌿",
+                        }.get(language, "What fuel price per litre should I use? If you know your vehicle mileage, share that too. 🌿")
                 suggestions = []
 
     if invalid_updates:
@@ -263,10 +289,13 @@ STRUCTURED BUDGET REVISION:
 - A generic request to reduce costs should lead to specific realistic choices using the actual category breakdown; do not arbitrarily reduce fuel, claim unknown prices are free, or assume a food allowance is adequate.
 - When the user chooses a new allowance, record budget_updates even if ready is false. Keep all other confirmed fields unchanged. Ask them to confirm the revised plan; don't promise a total or say the budget will be met until recalculated.
 - On a later turn, set confirm_revision=true and ready=true ONLY if the user clearly accepts the prior proposed changes and wants the revised plan. Do not set these flags for another edit, question, or ambiguous reply.
+- FUEL IS REQUIRED FOR CAR AND MOTORCYCLE: never treat unknown fuel or route distance as zero/free. The budget agent calculates round-trip road distance plus known local travel, divided by mileage, times fuel price per litre. Do not invent a distance, mileage or fuel price; optional assumptions are made by the budget agent and labeled.
+- Capture estimated_one_way_km, mileage_kmpl and fuel_price_per_litre in trip_request ONLY when explicitly supplied by the traveler. Preserve saved values for the same journey/vehicle; if the route or vehicle changes, do not copy stale values. If they give an explicitly round-trip distance, divide by two only if it is for the direct outward/return journey, otherwise clarify.
+- If last_estimate.fuel_estimate_status is unavailable, explain the displayed subtotal excludes fuel and ask for an approximate one-way road distance (or fuel price per litre if distance is already known). Ask for clarification if needed; never reduce the food allowance just to hide missing fuel. Once they provide details, propose recalculation and wait for confirmation. Do not block initial planning on optional fuel inputs.
 - Always return known trip_request fields (a draft is allowed when ready=false). Do not put budget_preferences inside trip_request; use budget_updates for new explicit category changes.
 Return valid JSON only:
 {"reply":"your conversational reply","suggestions":["option 1","option 2"],"ready":false,"confirm_revision":false,"budget_updates":{},"trip_request":null}
-When ready is true, trip_request should contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group, trip_vibe and response_language. Set response_language to Tamil, Tanglish or English based on user preference. Use null for unknown optional values.
+When ready is true, trip_request should contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group, trip_vibe, response_language, estimated_one_way_km, mileage_kmpl and fuel_price_per_litre. Set response_language to Tamil, Tanglish or English based on user preference. Use null for unknown optional values.
 Conversation and saved context:
 """ + json.dumps({"today": date.today().isoformat(), "messages": history[-24:], "saved_context": context or {}, "last_estimate": budget_review, "traveler_profile": traveler_profile or {}}, ensure_ascii=False)
     try:

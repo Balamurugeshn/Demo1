@@ -20,6 +20,9 @@ class TripPlanRequest(BaseModel):
     budget_preferences: BudgetPreferences = Field(default_factory=BudgetPreferences)
     currency: str = Field(default="INR", min_length=3, max_length=3)
     vehicle_mode: Literal["car", "motorcycle"] = "car"
+    estimated_one_way_km: float | None = Field(default=None, gt=0, le=20000, allow_inf_nan=False)
+    mileage_kmpl: float | None = Field(default=None, gt=0, le=200, allow_inf_nan=False)
+    fuel_price_per_litre: float | None = Field(default=None, gt=0, le=100000, allow_inf_nan=False)
     travel_group: str | None = Field(default=None, max_length=40)
     trip_vibe: str | None = Field(default=None, max_length=120)
     response_language: Literal["Tamil", "Tanglish", "English"] = "English"
@@ -37,6 +40,8 @@ class BudgetReviewContext(BaseModel):
     """Previously displayed estimate, used as conversational context only."""
     estimated_total: float = Field(ge=0, allow_inf_nan=False)
     categories: dict[str, float] = Field(default_factory=dict, max_length=10)
+    fuel_estimate_status: Literal["estimated", "unavailable"] | None = None
+    estimated_distance_km: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     trip_request: TripPlanRequest | None = None
 
 
