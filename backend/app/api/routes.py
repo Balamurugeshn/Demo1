@@ -80,7 +80,16 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, str]:
     ]
     if not history or history[-1]["role"] != "user":
         raise HTTPException(status_code=422, detail="The latest chat message must be from the user.")
-    return generate_coordinator_reply(history)
+    decision = generate_coordinator_reply(history)
+    trip_request = decision.get("trip_request")
+    if trip_request is not None:
+        try:
+            validated = TripPlanRequest.model_validate(trip_request)
+            decision["trip_request"] = validated.model_dump(mode="json")
+        except Exception:
+            decision["trip_request"] = None
+            decision["reply"] = "I have most of the details. Could you confirm your travel dates, budget, and whether you prefer a car or motorcycle?"
+    return decision
 
 
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
