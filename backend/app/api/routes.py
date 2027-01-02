@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
@@ -13,7 +14,7 @@ from sqlmodel import Session, select
 from app.agents.graph import travel_graph
 from app.database.engine import get_engine
 from app.models import ChatConversation, Itinerary, Trip, TripResult
-from app.schemas.trip import TripPlanRequest, TripPlanResponse
+from app.schemas.trip import BudgetReviewContext, TripPlanRequest, TripPlanResponse
 from app.schemas.weather import WeatherResponse
 from app.services.places import search_attractions, search_city
 from app.services.model import generate_coordinator_reply
@@ -92,17 +93,34 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Invalid conversation_id.") from exc
 
+    review = None
+    if payload.get("budget_review") is not None:
+        try:
+            review = BudgetReviewContext.model_validate(payload["budget_review"]).model_dump(mode="json")
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid previous budget estimate.") from exc
+        allowed_categories = {"food_estimate", "fuel_estimate", "activities_estimate", "miscellaneous_estimate", "accommodation_estimate"}
+        review["categories"] = {key: value for key, value in review["categories"].items()
+                                if key in allowed_categories and 0 <= value <= 1_000_000_000}
+
     with Session(get_engine()) as session:
         saved = session.get(ChatConversation, conversation_uuid) if conversation_uuid else None
         if conversation_uuid and saved is None:
             raise HTTPException(status_code=404, detail="Chat conversation not found.")
+        context: dict[str, Any] = {}
         if saved is not None:
             # The database copy is authoritative; only append the newest user turn from the client.
             previous = saved.messages
             latest = history[-1]
-            history = previous[-23:] + [latest]
-        decision = generate_coordinator_reply(history)
-        persisted_history = history + [{"role": "assistant", "content": decision["reply"]}]
+            context = next((item["trip_context"] for item in reversed(previous)
+                            if isinstance(item, dict) and item.get("role") == "assistant"
+                            and isinstance(item.get("trip_context"), dict)), {})
+            history = [{"role": item["role"], "content": item["content"]}
+                       for item in previous[-23:]] + [latest]
+        decision = generate_coordinator_reply(history, context=context, budget_review=review)
+        # Keep the rolling structured draft in the existing JSON conversation column.
+        persisted_history = history + [{"role": "assistant", "content": decision["reply"],
+                                        "trip_context": decision["context"]}]
         if saved is None:
             saved = ChatConversation(messages=persisted_history)
             session.add(saved)
@@ -261,7 +279,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                                 "weather": f"Retrieve the forecast for {payload.destination} between {payload.start_date} and {payload.end_date}.",
                                 "destination": f"Research {payload.destination}: find visitor attractions, available entry-fee information, opening hours and useful destination details. Do not invent missing prices.",
                                 "itinerary": f"Use the researched destination places to prepare a day-by-day itinerary for {payload.destination}.",
-                                "budget": f"Use actual route distances and destination research to estimate costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}. Explain every calculation and identify unknown prices.",
+                                "budget": f"Use actual route distances and destination research to estimate costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}. Honor explicit whole-trip allowances: {payload.budget_preferences.model_dump(exclude_none=True)}. Explain every calculation and identify unknown prices.",
                             }
                             yield "event: message\ndata: " + json.dumps({"from": "Coordinator Agent", "to": labels[next_node], "kind": "request", "content": requests[next_node]}) + "\n\n"
                             yield "event: progress\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\n\n"
