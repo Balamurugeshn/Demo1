@@ -69,7 +69,7 @@ async def route_search(
 
 
 @router.post("/chat/coordinator", tags=["Eden Chat"])
-async def coordinator_chat(payload: dict[str, Any]) -> dict[str, str]:
+async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
     messages = payload.get("messages", [])
     if not isinstance(messages, list) or not messages:
         raise HTTPException(status_code=422, detail="At least one chat message is required.")
