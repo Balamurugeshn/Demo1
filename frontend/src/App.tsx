@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { LoginPage, AccountPanel, TripHistory } from "./Auth";
+import type { AuthSession } from "./Auth";
 import LaunchScreen from "./LaunchScreen";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -50,6 +52,15 @@ function downloadPlan(result: TripResult) {
 }
 
 export default function App() {
+  const [session,setSession]=useState<AuthSession|null>(null);
+  if(!session)return <LoginPage onLogin={setSession}/>;
+  return <Workspace key={session.user.id} session={session} onLogout={()=>setSession(null)} onUpdate={user=>setSession(s=>s?{...s,user}:null)}/>;
+}
+
+function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=>void;onUpdate:(user:AuthSession["user"])=>void}) {
+  const admin=session.user.role==="admin";
+  const [sidebar,setSidebar]=useState(true);
+  const [panel,setPanel]=useState<"preferences"|"history"|"admin"|null>(null);
   const [launching, setLaunching] = useState(true);
   const dismissLaunch = useCallback(() => setLaunching(false), []);
   const [screen, setScreen] = useState<"chat" | "workflow" | "plan">("chat");
@@ -88,7 +99,7 @@ export default function App() {
 
   async function runWorkflow(trip: TripRequest) {
     lastTripRef.current = trip;
-    setScreen("workflow");
+    setScreen(admin?"workflow":"chat");
     setWorkflowRunning(true);
     setResult(null);
     setEvents([]);
@@ -96,7 +107,7 @@ export default function App() {
     addEvent({ type: "message", from: "Eden · Coordinator", to: "Agent team", kind: "delegation", content: "The trip details are confirmed. I’m coordinating the specialist agents now and will bring their findings together into your travel plan." });
 
     const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(trip),
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer "+session.access_token }, body: JSON.stringify(trip),
     });
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({}));
@@ -155,7 +166,7 @@ export default function App() {
     setLoading(true);
     try {
       const response = await fetch(`${API_BASE_URL}/api/chat/coordinator`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer "+session.access_token }, body: JSON.stringify({
           messages: conversation, conversation_id: conversationId,
           budget_review: result && result.budget?.estimated_total !== undefined ? {
             estimated_total: result.budget.estimated_total,
@@ -208,14 +219,18 @@ export default function App() {
   if (launching) return <LaunchScreen onDone={dismissLaunch} />;
 
   return (
+    <div className={"eden-shell"+(sidebar?" sidebar-open":"")}>
+      {sidebar&&<aside className="eden-sidebar"><h2>eden.</h2><button onClick={()=>{setPanel(null);startNewChat();}} disabled={loading||workflowRunning}>＋ New journey</button><button onClick={()=>{setPanel(null);setScreen("chat");}}>Home</button><button onClick={()=>setPanel("history")}>My trips</button><button onClick={()=>setPanel("preferences")}>Travel preferences</button>{admin&&<button onClick={()=>setPanel("admin")}>Admin console</button>}<div className="eden-sidebar-account"><strong>{session.user.name}</strong><small>{session.user.email}</small><button onClick={onLogout}>Log out</button></div></aside>}
     <main className="eden-app">
-      <header className="topbar">
+      <header className="topbar"><button className="quiet-button" aria-label="Toggle sidebar" onClick={()=>setSidebar(v=>!v)}>☰</button>
         <a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a>
         <div className="topbar-note"><span className="online-dot" /> YOUR PERSONAL TRAVEL COMPANION</div>
         <div className="topbar-actions">{result && !workflowRunning && <button className="quiet-button eden-download" onClick={() => downloadPlan(result)}>↓ Download plan</button>}<button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button></div>
       </header>
+      {panel&&<div className="eden-panel-overlay"><button className="quiet-button" onClick={()=>setPanel(null)}>Close</button>{panel==="preferences"?<AccountPanel session={session} onUpdate={onUpdate} onClose={()=>setPanel(null)}/>:<TripHistory session={session} admin={panel==="admin"&&admin}/>}</div>}
+      {!admin&&workflowRunning&&<div className="eden-planning" role="status">🌿 Eden is preparing your journey. Your request may be waiting for an available planning slot.</div>}
       <nav aria-label="Journey pages" style={{display:"flex", flexWrap:"wrap", alignItems:"center", justifyContent:"center", gap:12, padding:"16px 20px"}}>
-        {(["chat", "workflow", "plan"] as const).map(page => <button key={page} type="button" className={screen === page ? "eden-nav-icon active" : "eden-nav-icon"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => setScreen(page)}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{page === "chat" ? <path d="M4 4h16v12H9l-5 4z M8 8h8 M8 12h6"/> : page === "workflow" ? <path d="M9 3h6v6H9z M3 15h6v6H3z M15 15h6v6h-6z M12 9v3H6v3 M12 12h6v3"/> : <path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/>}</svg><span>{page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</span></button>)}
+        {(["chat", "workflow", "plan"] as const).filter(page=>admin||page!=="workflow").map(page => <button key={page} type="button" className={screen === page ? "eden-nav-icon active" : "eden-nav-icon"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => {setPanel(null);setScreen(page);}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{page === "chat" ? <path d="M4 4h16v12H9l-5 4z M8 8h8 M8 12h6"/> : page === "workflow" ? <path d="M9 3h6v6H9z M3 15h6v6H3z M15 15h6v6h-6z M12 9v3H6v3 M12 12h6v3"/> : <path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/>}</svg><span>{page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</span></button>)}
       </nav>
 
       {screen === "chat" && <section className={`chat-screen${chatExpanded ? " chat-expanded" : ""}`}>
@@ -291,15 +306,15 @@ export default function App() {
           <div className="plan-bottom-grid"><section className="insight-card weather-card"><span className="eyebrow">A LITTLE WEATHER CHECK</span><h3>Weather outlook</h3><p>{result.weather?.city || result.destination}</p>{result.weather?.forecast?.length ? result.weather.forecast.map((day: any) => <div className="weather-row" key={day.date}><span>{dateLabel(day.date)}</span><strong>{day.temperature_max_c}° / {day.temperature_min_c}°C</strong></div>) : <p className="muted">Forecast data is currently unavailable for these dates.</p>}</section>
             <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget && !result.budget?.partial_estimate && result.budget?.destination_research_summary?.status !== "unavailable" ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? ((result.budget?.partial_estimate || result.budget?.destination_research_summary?.status === "unavailable") ? "Partial estimate · some costs unknown" : "Within your budget") : "Over the planned budget"}</span>{result.budget?.estimated_distance_km !== undefined && <p className="budget-distance">Estimated travel distance: {result.budget.estimated_distance_km} km · {result.vehicle_mode === "motorcycle" ? "🏍️ Motorcycle" : "🚗 Car"}</p>}{result.budget?.categories && <div className="budget-breakdown">{Object.entries(result.budget.categories).map(([key, amount]) => <div className="budget-breakdown-row" key={key}><span>{({ food_estimate: "Food", fuel_estimate: "Fuel", activities_estimate: "Activities", miscellaneous_estimate: "Miscellaneous", accommodation_estimate: "Accommodation" } as Record<string, string>)[key] || key.replace(/_/g, " ")}</span><strong>₹{Number(amount).toLocaleString("en-IN")}</strong></div>)}</div>}{result.budget.breakdown?.length ? <div className="budget-explanation"><h4>How Eden calculated this estimate</h4>{result.budget.breakdown.map(item => <div className="budget-explanation-row" key={item.category}><strong>{item.category} · ₹{Number(item.amount).toLocaleString("en-IN")}</strong><p>{item.explanation}</p></div>)}</div> : null}{result.budget.destination_research_summary && <p className="budget-research-note">📍 {result.budget.destination_research_summary.status === "unavailable" ? "Live destination research unavailable; ticket prices not verified." : `Destination research: ${result.budget.destination_research_summary.places_found || 0} places found; fee information available for ${result.budget.destination_research_summary.places_with_fee_information || 0}.`}</p>}<div className="budget-next-step"><p>{result.budget?.within_budget ? "Want to spend less or adjust an allowance? We can refine the estimate together. 🤝" : "That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝"}</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>Discuss my budget with Eden <span>↗</span></button></div>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
           {result.notes?.length ? <div className="plan-notes"><strong>A note from Eden</strong>{result.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
-          <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button><button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button></div>
+          <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button>{admin&&<button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button>}</div>
         </div>
       </section>}
 
       <nav aria-label="Previous and next journey pages" style={{display:"flex", justifyContent:"space-between", flexWrap:"wrap", gap:12, padding:"20px 5%"}}>
-        {screen !== "chat" && <button type="button" className="quiet-button" onClick={() => setScreen(screen === "plan" ? "workflow" : "chat")}>← Previous</button>}
-        {screen !== "plan" && <button type="button" className="primary-action" disabled={screen === "chat" ? !events.length && !workflowRunning && !result : !result || workflowRunning} onClick={() => setScreen(screen === "chat" ? "workflow" : "plan")}>Next →</button>}
+        {screen !== "chat" && <button type="button" className="quiet-button" onClick={() => setScreen(screen === "plan" && admin ? "workflow" : "chat")}>← Previous</button>}
+        {screen !== "plan" && (admin||!!result) && <button type="button" className="primary-action" disabled={screen === "chat" ? !events.length && !workflowRunning && !result : !result || workflowRunning} onClick={() => setScreen(screen === "chat" && admin ? "workflow" : "plan")}>Next →</button>}
       </nav>
       <footer className="footer"><a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>YOUR JOURNEY, THOUGHTFULLY PLANNED.</span></footer>
-    </main>
+    </main></div>
   );
 }
