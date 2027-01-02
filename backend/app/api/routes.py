@@ -80,7 +80,7 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, str]:
     ]
     if not history or history[-1]["role"] != "user":
         raise HTTPException(status_code=422, detail="The latest chat message must be from the user.")
-    return {"reply": generate_coordinator_reply(history)}
+    return generate_coordinator_reply(history)
 
 
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
