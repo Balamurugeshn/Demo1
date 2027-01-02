@@ -1,1 +1,13 @@
-:root{font-family:'DM Sans',sans-serif;color:#203629;background:#f5f6ef;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;min-width:320px;min-height:100vh}button,input{font:inherit}button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #789a70;outline-offset:3px}::selection{background:#dbe9d3;color:#244a34}
+:root {
+  font-family: 'DM Sans', sans-serif;
+  color: #10283f;
+  background: #f3f6fa;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: auto; background: #f3f6fa; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: #f3f6fa; }
+button, input { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #168f91; outline-offset: 3px; }
+::selection { background: #c9eeeb; color: #10283f; }
