@@ -6,6 +6,7 @@ type ChatSuggestion = string;
 type TripRequest = {
   origin: string; destination: string; start_date: string; end_date: string;
   travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
+  travel_group?: string | null; trip_vibe?: string | null; response_language?: "Tamil" | "Tanglish" | "English";
 };
 type WorkflowEvent = {
   id: number; type: "progress" | "message"; agent?: string; label?: string;
@@ -185,7 +186,7 @@ export default function App() {
             <div ref={bottomRef} />
           </div>
           {error && <p className="error-note">{error}</p>}
-          {suggestions.length > 0 && !workflowRunning && <div className="chat-suggestions" aria-label="Suggested replies"><span className="suggestions-label">A FEW IDEAS</span><div className="suggestion-list">{suggestions.map((choice, index) => <button type="button" key={index} disabled={loading} onClick={() => setInput(choice)}>{choice}</button>)}</div></div>}
+          {suggestions.length > 0 && !workflowRunning && <div className="chat-suggestions" aria-label="Suggested replies"><span className="suggestions-label">A FEW IDEAS</span><div className="suggestion-list">{suggestions.map((choice, index) => <button type="button" key={index} disabled={loading} onClick={() => { setInput(choice); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.composer input')?.focus()); }}>{choice}</button>)}</div></div>}
           <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden what you have in mind…" aria-label="Message Eden" disabled={loading} /><button type="submit" disabled={loading || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
           <p className="conversation-hint">Your conversation is saved to help Eden plan this journey. You can skip personal preferences and type naturally.</p>
         </section>
