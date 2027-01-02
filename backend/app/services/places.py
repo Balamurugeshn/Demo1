@@ -67,6 +67,11 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
             "description": tags.get("description"),
             "latitude": float(center["lat"]),
             "longitude": float(center["lon"]),
+            "fee": tags.get("fee"),
+            "charge": tags.get("charge"),
+            "opening_hours": tags.get("opening_hours"),
+            "website": tags.get("website") or tags.get("contact:website"),
+            "address": ", ".join(part for part in [tags.get("addr:street"), tags.get("addr:city")] if part) or None,
             "source": "OpenStreetMap",
         })
         if len(places) >= limit:
