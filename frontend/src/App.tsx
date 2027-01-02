@@ -209,7 +209,7 @@ export default function App() {
           <div className="stage-sky"><span className="stage-cloud cloud-a">☁</span><span className="stage-cloud cloud-b">☁</span><span className="stage-star">✦</span><div className="stage-sun">✳</div><div className="stage-hill stage-hill-a" /><div className="stage-hill stage-hill-b" /><div className="stage-path" />
             <div className="mascot eden-mascot"><div className="mascot-head"><i /><i /><b>⌣</b></div><div className="mascot-body">e</div><span className="mascot-name">EDEN</span></div>
             <div className="agent-orbit orbit-weather"><div className="agent-character">☀</div><span>WEATHER</span></div>
-            <div className="agent-orbit orbit-places"><div className="agent-character">⌖</div><span>PLACES</span></div>
+            <div className="agent-orbit orbit-destination"><div className="agent-character">📍</div><span>DESTINATION</span></div><div className="agent-orbit orbit-places"><div className="agent-character">⌖</div><span>PLACES</span></div>
             <div className="agent-orbit orbit-budget"><div className="agent-character">₹</div><span>BUDGET</span></div>
             <div className="orbit-line line-one" /><div className="orbit-line line-two" /><div className="orbit-line line-three" />
           </div>
