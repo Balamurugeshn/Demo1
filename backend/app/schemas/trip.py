@@ -4,13 +4,20 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class BudgetPreferences(BaseModel):
+    """Explicit allowances for the entire trip, in the trip's currency."""
+    food_total: float | None = Field(default=None, ge=0, le=1_000_000_000, allow_inf_nan=False)
+    miscellaneous_total: float | None = Field(default=None, ge=0, le=1_000_000_000, allow_inf_nan=False)
+
+
 class TripPlanRequest(BaseModel):
     origin: str = Field(min_length=2, max_length=120)
     destination: str = Field(min_length=2, max_length=120)
     start_date: date
     end_date: date
     travelers: int = Field(default=1, ge=1, le=20)
-    budget: float = Field(gt=0)
+    budget: float = Field(gt=0, allow_inf_nan=False)
+    budget_preferences: BudgetPreferences = Field(default_factory=BudgetPreferences)
     currency: str = Field(default="INR", min_length=3, max_length=3)
     vehicle_mode: Literal["car", "motorcycle"] = "car"
     travel_group: str | None = Field(default=None, max_length=40)
@@ -24,6 +31,13 @@ class TripPlanRequest(BaseModel):
         if self.currency != self.currency.upper():
             raise ValueError("currency must be uppercase.")
         return self
+
+
+class BudgetReviewContext(BaseModel):
+    """Previously displayed estimate, used as conversational context only."""
+    estimated_total: float = Field(ge=0, allow_inf_nan=False)
+    categories: dict[str, float] = Field(default_factory=dict, max_length=10)
+    trip_request: TripPlanRequest | None = None
 
 
 class TripPlanResponse(BaseModel):
