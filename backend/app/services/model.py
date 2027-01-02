@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any
 
 from fastapi import HTTPException
@@ -6,6 +7,8 @@ from google import genai
 from google.genai import types
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _client() -> genai.Client:
@@ -29,7 +32,8 @@ Keep replies concise and conversational. Conversation:
         )
         return (response.text or "I can help plan your journey. Where would you like to go?").strip()
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Eden Coordinator could not generate a reply. Check Gemini access and quota.") from exc
+        logger.exception("Eden Coordinator Gemini request failed")
+        raise HTTPException(status_code=502, detail=f"Eden could not generate a reply: {type(exc).__name__}. Check the backend terminal for the full error.") from exc
 
 
 def generate_itinerary(
