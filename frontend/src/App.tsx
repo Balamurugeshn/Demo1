@@ -3,39 +3,33 @@ import "./App.css";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type TripRequest = {
-  origin: string;
-  destination: string;
-  start_date: string;
-  end_date: string;
-  travelers: number;
-  budget: number;
-  currency: string;
-  vehicle_mode: "car" | "motorcycle";
+  origin: string; destination: string; start_date: string; end_date: string;
+  travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
 };
 type WorkflowEvent = {
-  id: number;
-  type: "progress" | "message" | "error";
-  agent?: string;
-  label?: string;
-  status?: string;
-  from?: string;
-  to?: string;
-  kind?: string;
-  content?: string;
+  id: number; type: "progress" | "message"; agent?: string; label?: string;
+  status?: string; from?: string; to?: string; kind?: string; content?: string;
 };
 type TripResult = {
-  trip_id: string;
-  destination: string;
-  itinerary: Array<{ day_number: number; activities: Array<{ time?: string; place?: string; activity?: string }> }>;
-  budget: { estimated_total?: number; currency?: string; within_budget?: boolean };
+  trip_id: string; origin: string; destination: string; start_date: string; end_date: string;
+  travelers: number; vehicle_mode: string; weather: Record<string, any>;
+  places: Array<Record<string, any>>;
+  intercity_route?: Record<string, any> | null;
+  itinerary: Array<{ day_number: number; theme?: string; activities: Array<{ time?: string; place?: string; activity?: string }> }>;
+  budget: { estimated_total?: number; currency?: string; within_budget?: boolean; categories?: Record<string, number>; assumptions?: string[] };
   notes?: string[];
 };
 
-const greeting = "Hello! I’m Eden, your travel coordinator. Tell me where you’re starting from, where you’d like to go, your dates, budget, number of travellers and whether you prefer a car or motorcycle. I’ll coordinate the planning team for you.";
-
+const greeting = "Hi! I’m Eden 🌿 Your travel coordinator. Tell me where you’d like to go, where you’re starting from, and what kind of journey you have in mind. We’ll figure out the details together.";
 const agentNames = ["Coordinator Agent", "Weather Agent", "Places & Itinerary Agent", "Budget Agent"];
 
+function dateLabel(value?: string) {
+  if (!value) return "Date not available";
+  return new Date(value + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
 export default function App() {
+  const [screen, setScreen] = useState<"chat" | "workflow" | "plan">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([{ role: "assistant", content: greeting }]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -47,25 +41,22 @@ export default function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const eventId = useRef(0);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading, events]);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, loading, events]);
 
   function addEvent(event: Omit<WorkflowEvent, "id">) {
     setEvents(current => [...current, { ...event, id: ++eventId.current }]);
   }
 
   async function runWorkflow(trip: TripRequest) {
+    setScreen("workflow");
     setWorkflowRunning(true);
     setResult(null);
     setEvents([]);
     setStatuses({});
-    addEvent({ type: "message", from: "Eden Coordinator", to: "Agent team", kind: "delegation", content: "Trip details confirmed. Eden is starting the planning workflow and coordinating the agents." });
+    addEvent({ type: "message", from: "Eden · Coordinator", to: "Agent team", kind: "delegation", content: "The trip details are confirmed. I’m coordinating the specialist agents now and will bring their findings together into your travel plan." });
 
     const response = await fetch("http://127.0.0.1:8000/api/trips/plan/stream", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(trip),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(trip),
     });
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({}));
@@ -101,15 +92,15 @@ export default function App() {
           }
         }
       }
-    } finally {
-      reader.releaseLock();
-    }
+    } finally { reader.releaseLock(); }
+
     if (finalResult) {
-      const days = finalResult.itinerary?.length ?? 0;
-      setMessages(current => [...current, {
-        role: "assistant",
-        content: `Your ${finalResult.destination} travel plan is ready! I coordinated the agents and saved your trip (reference: ${finalResult.trip_id}). The itinerary contains ${days} day(s). The current estimated budget is ${finalResult.budget?.estimated_total ?? "unavailable"} ${finalResult.budget?.currency ?? trip.currency}.`,
-      }]);
+      setResult(finalResult);
+      setWorkflowRunning(false);
+      setScreen("plan");
+      setMessages(current => [...current, { role: "assistant", content: "Your travel plan is ready! I’ve brought the team’s findings together. Have a look at your journey ✨" }]);
+    } else {
+      throw new Error("The workflow ended without returning a travel plan. Please try again.");
     }
   }
 
@@ -124,114 +115,101 @@ export default function App() {
     setLoading(true);
     try {
       const response = await fetch("http://127.0.0.1:8000/api/chat/coordinator", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: conversation }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: conversation }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Eden could not reply (HTTP ${response.status}).`);
       if (typeof data.reply !== "string" || !data.reply.trim()) throw new Error("Eden returned an empty response. Please try again.");
       setMessages(current => [...current, { role: "assistant", content: data.reply.trim() }]);
-      if (data.trip_request) {
-        await runWorkflow(data.trip_request as TripRequest);
-      }
+      if (data.trip_request) await runWorkflow(data.trip_request as TripRequest);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to reach Eden. Check that the backend is running.";
       setError(message);
       setMessages(current => [...current, { role: "assistant", content: "I’m sorry — I couldn’t complete that step. " + message }]);
-    } finally {
-      setLoading(false);
+      setScreen("chat");
       setWorkflowRunning(false);
-    }
+    } finally { setLoading(false); }
   }
 
   function startNewChat() {
     if (loading || workflowRunning) return;
     setMessages([{ role: "assistant", content: greeting }]);
-    setError("");
-    setInput("");
-    setEvents([]);
-    setStatuses({});
-    setResult(null);
+    setInput(""); setError(""); setEvents([]); setStatuses({}); setResult(null); setScreen("chat");
   }
 
+  const completed = agentNames.filter(name => statuses[name] === "completed").length;
+  const activeAgent = agentNames.find(name => statuses[name] === "running") ?? "Eden";
+
   return (
-    <main className="eden-page">
-      <header className="site-nav">
-        <a className="wordmark" href="#top" aria-label="Eden home"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a>
-        <nav aria-label="Main navigation"><a href="#top">Discover</a><a className="nav-active" href="#chat">Plan your trip</a><a href="#workflow">Agent activity</a></nav>
-        <button className="new-chat" type="button" onClick={startNewChat} disabled={loading || workflowRunning}>New conversation <span>↗</span></button>
+    <main className="eden-app">
+      <header className="topbar">
+        <a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a>
+        <div className="topbar-note"><span className="online-dot" /> YOUR PERSONAL TRAVEL COMPANION</div>
+        <button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button>
       </header>
 
-      <section className="travel-hero" id="top">
-        <div className="hero-overlay" />
-        <div className="hero-copy">
-          <p className="hero-kicker">TRAVEL, THOUGHTFULLY PLANNED</p>
-          <h1>Find your<br />kind of <em>somewhere.</em></h1>
-          <p className="hero-description">One conversation. A thoughtful travel companion. A journey shaped around you.</p>
-          <a className="hero-link" href="#chat">Start a conversation <span>↗</span></a>
+      {screen === "chat" && <section className="chat-screen">
+        <div className="chat-intro">
+          <div className="eyebrow"><span>✳</span> A JOURNEY THAT STARTS WITH A CONVERSATION</div>
+          <h1>Somewhere<br /><em>is calling.</em></h1>
+          <p>Tell Eden what you’re dreaming of. Your coordinator will take it from there — no complicated forms, no planning stress.</p>
+          <div className="intro-tags"><span>🚗 Car journeys</span><span>🏍️ Motorcycle escapes</span><span>🇮🇳 Made for India</span></div>
+          <div className="journey-doodle" aria-hidden="true"><div className="doodle-sun">✳</div><div className="doodle-hill hill-one" /><div className="doodle-hill hill-two" /><div className="doodle-road" /><div className="doodle-person"><span>●</span><b>e</b></div><span className="doodle-plane">✈</span></div>
         </div>
-        <div className="hero-stamp"><span>✳</span><small>YOUR JOURNEY<br />STARTS HERE</small></div>
-        <div className="hero-caption">EDEN — YOUR PERSONAL TRAVEL COORDINATOR</div>
-      </section>
-
-      <section className="chat-section" id="chat">
-        <div className="chat-heading">
-          <p className="section-kicker">A LITTLE CHAT. A BIG ADVENTURE.</p>
-          <h2>Where shall we<br /><em>take you?</em></h2>
-          <p>Tell Eden what you have in mind. You don’t need all the details yet — Eden will gather what’s needed and coordinate the agents automatically.</p>
-          <div className="chat-promise"><span>✳</span> Car and motorcycle journeys · India-first travel planning</div>
-        </div>
-
-        <section className="chat-card" aria-label="Chat with Eden">
-          <div className="chat-topline">
-            <div className="eden-avatar">e<span>✳</span></div>
-            <div className="chat-identity"><strong>Eden</strong><small><i /> YOUR AI TRAVEL COORDINATOR</small></div>
-            <span className="secure-label">{workflowRunning ? "COORDINATING" : loading ? "THINKING" : "ONLINE"}</span>
-          </div>
-          <div className="chat-history" aria-live="polite">
-            {messages.map((message, index) => (
-              <article className={`chat-message ${message.role}`} key={index}>
-                {message.role === "assistant" && <div className="message-avatar">e</div>}
-                <div className="message-content">
-                  <span>{message.role === "assistant" ? "EDEN" : "YOU"}</span>
-                  <p>{message.content}</p>
-                </div>
-              </article>
-            ))}
-            {(loading || workflowRunning) && <article className="chat-message assistant"><div className="message-avatar">e</div><div className="message-content"><span>{workflowRunning ? "EDEN IS COORDINATING THE AGENTS" : "EDEN IS THINKING"}</span><div className="typing"><i /><i /><i /></div></div></article>}
+        <section className="conversation-card">
+          <div className="conversation-head"><div className="eden-face"><span>e</span><i /></div><div><strong>Eden</strong><small>YOUR TRAVEL COORDINATOR · ONLINE</small></div><span className="chat-status">HERE TO HELP</span></div>
+          <div className="conversation-history" aria-live="polite">
+            {messages.map((message, index) => <article className={`bubble-row ${message.role}`} key={index}>
+              {message.role === "assistant" && <div className="bubble-avatar">e</div>}
+              <div className="bubble"><small>{message.role === "assistant" ? "EDEN" : "YOU"}</small><p>{message.content}</p></div>
+            </article>)}
+            {loading && <article className="bubble-row"><div className="bubble-avatar">e</div><div className="bubble"><small>EDEN IS THINKING</small><div className="typing-dots"><i /><i /><i /></div></div></article>}
             <div ref={bottomRef} />
           </div>
-          {error && <p className="chat-error" role="alert">{error}</p>}
-          <form className="chat-input-area" onSubmit={sendMessage}>
-            <input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden about your journey…" aria-label="Message Eden" disabled={loading || workflowRunning} />
-            <button type="submit" disabled={loading || workflowRunning || !input.trim()}>{loading || workflowRunning ? "Working…" : "Send ↗"}</button>
-          </form>
-          <p className="chat-footnote">Eden starts the agent workflow once the required trip details are confirmed.</p>
+          {error && <p className="error-note">{error}</p>}
+          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="I’m thinking of a weekend in the hills…" aria-label="Message Eden" disabled={loading} /><button type="submit" disabled={loading || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
+          <p className="conversation-hint">Just chat naturally. Eden will ask for anything else needed.</p>
         </section>
-      </section>
+      </section>}
 
-      <section className="workflow-section" id="workflow">
-        <div className="workflow-heading">
-          <p className="section-kicker">BEHIND THE JOURNEY</p>
-          <h2>Eden’s <em>agent team.</em></h2>
-          <p>Watch the coordinator delegate tasks and receive responses from each specialist agent.</p>
-        </div>
-        <div className="workflow-panel">
-          <div className="workflow-panel-head"><div><strong>Live workflow monitor</strong><small>Agent status and actual workflow events</small></div><span className={workflowRunning ? "workflow-live active" : "workflow-live"}><i />{workflowRunning ? "LIVE" : result ? "COMPLETED" : "WAITING"}</span></div>
-          <div className="agent-status-grid">
-            {agentNames.map(name => <div className="agent-status" key={name}><span className="agent-dot">{name.startsWith("Coordinator") ? "e" : name.startsWith("Weather") ? "☼" : name.startsWith("Places") ? "⌖" : "₹"}</span><div><strong>{name}</strong><small>{statuses[name] === "running" ? "Working now…" : statuses[name] === "completed" ? "Completed" : statuses[name] === "unavailable" ? "Unavailable" : "Waiting"}</small></div><span className={statuses[name] === "completed" ? "status-check done" : statuses[name] === "running" ? "status-check running" : "status-check"}>{statuses[name] === "completed" ? "✓" : statuses[name] === "running" ? "…" : "—"}</span></div>)}
+      {screen === "workflow" && <section className="workflow-screen">
+        <div className="workflow-title"><div className="eyebrow"><span>✳</span> YOUR TRIP IS TAKING SHAPE</div><h1>Eden is on<br /><em>the journey.</em></h1><p>Your coordinator is bringing the specialist agents together. Watch their collaboration unfold below.</p></div>
+        <div className="journey-stage">
+          <div className="stage-sky"><span className="stage-cloud cloud-a">☁</span><span className="stage-cloud cloud-b">☁</span><span className="stage-star">✦</span><div className="stage-sun">✳</div><div className="stage-hill stage-hill-a" /><div className="stage-hill stage-hill-b" /><div className="stage-path" />
+            <div className="mascot eden-mascot"><div className="mascot-head"><i /><i /><b>⌣</b></div><div className="mascot-body">e</div><span className="mascot-name">EDEN</span></div>
+            <div className="agent-orbit orbit-weather"><div className="agent-character">☀</div><span>WEATHER</span></div>
+            <div className="agent-orbit orbit-places"><div className="agent-character">⌖</div><span>PLACES</span></div>
+            <div className="agent-orbit orbit-budget"><div className="agent-character">₹</div><span>BUDGET</span></div>
+            <div className="orbit-line line-one" /><div className="orbit-line line-two" /><div className="orbit-line line-three" />
           </div>
-          <div className="workflow-feed">
-            <div className="workflow-feed-title">COORDINATOR COMMUNICATION LOG</div>
-            {events.length === 0 && <p className="workflow-empty">When you share a complete trip request, Eden’s messages to the agents and their returned results will appear here.</p>}
-            {events.map(item => item.type === "message" ? <article className="workflow-message" key={item.id}><div className="workflow-message-route"><strong>{item.from}</strong><span>→</span><strong>{item.to}</strong><small>{item.kind === "request" ? "TASK REQUEST" : item.kind === "delegation" ? "COORDINATION" : "AGENT RESPONSE"}</small></div><p>{item.content}</p></article> : <article className="workflow-progress" key={item.id}><span className={item.status === "completed" ? "progress-icon done" : "progress-icon"}>{item.status === "completed" ? "✓" : "…"}</span><span>{item.label}</span><small>{item.status}</small></article>)}
-          </div>
-          {result && <div className="trip-result"><strong>Your trip has been saved</strong><span>Reference: {result.trip_id}</span>{result.itinerary?.map(day => <div key={day.day_number}><b>Day {day.day_number}</b>{day.activities?.map((activity, index) => <p key={index}>{activity.time ? activity.time + " · " : ""}{activity.place ?? "Activity"} — {activity.activity ?? ""}</p>)}</div>)}</div>}
+          <div className="stage-caption"><span className="pulse-dot" /> {workflowRunning ? `Eden is coordinating · ${activeAgent}` : "Bringing everything together"} <strong>{completed}/4 agents complete</strong></div>
         </div>
-      </section>
+        <div className="workflow-layout">
+          <section className="agent-board"><div className="board-heading"><div><span className="eyebrow">THE PEOPLE BEHIND YOUR PLAN</span><h2>Meet the team</h2></div><span className="live-pill"><i /> LIVE</span></div>
+            {agentNames.map((name, index) => <div className={`agent-line ${statuses[name] || "waiting"}`} key={name}><div className="agent-icon">{["✳", "☀", "⌖", "₹"][index]}</div><div className="agent-info"><strong>{name}</strong><small>{statuses[name] === "running" ? "Working on your request…" : statuses[name] === "completed" ? "Task completed and reported to Eden" : "Waiting for Eden’s request"}</small></div><span className="agent-state">{statuses[name] === "completed" ? "✓ DONE" : statuses[name] === "running" ? "WORKING" : "QUEUED"}</span></div>)}
+          </section>
+          <section className="message-board"><div className="board-heading"><div><span className="eyebrow">LIVE AGENT CONVERSATION</span><h2>Behind the scenes</h2></div><span className="message-count">{events.length} updates</span></div>
+            <div className="message-feed">{events.length === 0 && <p className="feed-empty">Eden is preparing the first delegation…</p>}
+              {events.map(item => item.type === "message" ? <article className="agent-message" key={item.id}><div className="message-route"><strong>{item.from}</strong><span>→</span><strong>{item.to}</strong><small>{item.kind === "request" ? "REQUEST" : item.kind === "delegation" ? "COORDINATION" : "RESPONSE"}</small></div><p>{item.content}</p></article> : <div className="event-line" key={item.id}><span>{item.status === "completed" ? "✓" : "◌"}</span><strong>{item.label}</strong><small>{item.status}</small></div>)}
+              <div ref={bottomRef} />
+            </div>
+          </section>
+        </div>
+        <div className="workflow-footer"><span>✦ Eden is doing the planning. You can sit back and enjoy the anticipation.</span><span className="progress-track"><i style={{ width: `${completed * 25}%` }} /></span></div>
+      </section>}
 
-      <footer className="site-footer"><a className="wordmark" href="#top"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>POWERED BY AI · BUILT AROUND YOU</span></footer>
+      {screen === "plan" && result && <section className="plan-screen">
+        <div className="plan-hero"><div className="eyebrow"><span>✳</span> MADE WITH CARE, BY EDEN</div><h1>Your next<br /><em>great escape.</em></h1><p>A journey from {result.origin} to {result.destination}, thoughtfully put together by your AI travel team.</p><div className="plan-hero-meta"><span>◷ {dateLabel(result.start_date)} – {dateLabel(result.end_date)}</span><span>♙ {result.travelers} traveller(s)</span><span>{result.vehicle_mode === "motorcycle" ? "🏍️" : "🚗"} {result.vehicle_mode}</span></div><div className="plan-illustration"><span className="plan-sun">☼</span><div className="plan-mountain m-one" /><div className="plan-mountain m-two" /><div className="plan-road" /><span className="plan-car">{result.vehicle_mode === "motorcycle" ? "🏍️" : "🚙"}</span></div></div>
+        <div className="plan-content"><div className="plan-section-heading"><div><span className="eyebrow">THE ADVENTURE, DAY BY DAY</span><h2>Your itinerary</h2></div><span className="plan-reference">TRIP · {result.trip_id.slice(0, 8).toUpperCase()}</span></div>
+          <div className="itinerary-list">{result.itinerary?.map((day, index) => <article className="day-card" key={day.day_number}><div className="day-number"><small>DAY</small><strong>{String(day.day_number).padStart(2, "0")}</strong><span>{index === 0 ? "✳" : "✦"}</span></div><div className="day-details"><h3>{day.theme || `Discover ${result.destination}`}</h3><div className="activity-list">{day.activities?.map((activity, activityIndex) => <div className="activity" key={activityIndex}><span className="activity-time">{activity.time || ["Morning", "Afternoon", "Evening"][activityIndex] || "Explore"}</span><div><strong>{activity.place || "Explore nearby"}</strong><p>{activity.activity || "Enjoy your time and discover the destination."}</p></div></div>)}</div></div></article>)}</div>
+          <div className="plan-bottom-grid"><section className="insight-card weather-card"><span className="eyebrow">A LITTLE WEATHER CHECK</span><h3>Weather outlook</h3><p>{result.weather?.city || result.destination}</p>{result.weather?.forecast?.length ? result.weather.forecast.map((day: any) => <div className="weather-row" key={day.date}><span>{dateLabel(day.date)}</span><strong>{day.temperature_max_c}° / {day.temperature_min_c}°C</strong></div>) : <p className="muted">Forecast data is currently unavailable for these dates.</p>}</section>
+            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? "Within your budget" : "Over the planned budget"}</span>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
+          {result.notes?.length ? <div className="plan-notes"><strong>A note from Eden</strong>{result.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
+          <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button><button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button></div>
+        </div>
+      </section>}
+
+      <footer className="footer"><a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>YOUR JOURNEY, THOUGHTFULLY PLANNED.</span></footer>
     </main>
   );
 }
