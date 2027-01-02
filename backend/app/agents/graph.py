@@ -5,7 +5,7 @@ import asyncio
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
 
-from app.services.model import generate_itinerary
+from app.services.model import generate_itinerary, extract_web_attractions
 from app.services.journey_research import search_route_attractions
 from app.services.web_research import research_web
 from app.services.places import search_attractions, search_city
@@ -92,6 +92,19 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
     route_stops = [place for place in route_stops if place["name"].casefold() not in known_names]
     places.extend(route_stops)
     web = await asyncio.to_thread(research_web, request, places)
+    if not any(p.get("stop_type") == "destination" for p in places) and web.get("status") == "grounded":
+        candidates = await asyncio.to_thread(extract_web_attractions, request["destination"], web)
+        for candidate in candidates:
+            name = candidate["name"].strip()
+            if name.casefold() in {p["name"].casefold() for p in places}:
+                continue
+            # Web-only suggestions remain usable even if map geocoding is unavailable.
+            places.append({"name": name, "category": str(candidate.get("category") or "attraction"),
+                           "stop_type": "destination", "source": candidate["source_url"],
+                           "latitude": None, "longitude": None, "verification": "web_suggestion"})
+        if candidates:
+            notes.append("Web-sourced attraction suggestions are included. Their coordinates, opening hours and local driving distances are not verified.")
+    logger.info("Destination research: %s places; web status=%s", len(places), web.get("status"))
     if web.get("status") == "unavailable":
         notes.append("Optional web search could not return grounded sources; Eden will use available map data and labeled estimates.")
     fee_known = [place for place in places if place.get("fee") not in (None, "", "no", "0")]
@@ -179,6 +192,9 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     local_places = [p for p in selected if p.get("stop_type") != "en_route"]
     routes: list[dict[str, Any]] = []
     for first, second in zip(local_places, local_places[1:]):
+        if any(p.get("latitude") is None or p.get("longitude") is None for p in (first, second)):
+            routes.append({"from": first["name"], "to": second["name"], "unavailable": True, "reason": "Web suggestion coordinates unverified", "mode": mode})
+            continue
         try:
             route = await get_route((first["latitude"], first["longitude"]), (second["latitude"], second["longitude"]), mode)
             routes.append({"from": first["name"], "to": second["name"], **route})
@@ -201,7 +217,7 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
         except HTTPException:
             intercity_route = {**intercity_route, "detour_unavailable": True}
             notes.append("Intermediate-stop driving distances could not be verified; the budget uses the direct road distance and excludes unknown detours.")
-    return {"routes": routes, "intercity_route": intercity_route, "itinerary": itinerary, "agent_status": {**state["agent_status"], "itinerary": "completed", "routing": routing_status}, "notes": notes}
+    return {"routes": routes, "intercity_route": intercity_route, "itinerary": itinerary, "agent_status": {**state["agent_status"], "itinerary": "completed" if any(day.get("activities") for day in itinerary) else "unavailable", "routing": routing_status}, "notes": notes}
 
 
 async def budget_agent(state: TravelState) -> dict[str, Any]:
