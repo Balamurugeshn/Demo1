@@ -22,7 +22,7 @@ type TripResult = {
   notes?: string[];
 };
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\\/$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 const greeting = "Hi! I’m Eden 🌿 Your travel coordinator. Tell me where you’d like to go, where you’re starting from, and what kind of journey you have in mind. We’ll figure out the details together.";
 const agentNames = ["Coordinator Agent", "Weather Agent", "Destination Research Agent", "Places & Itinerary Agent", "Budget Agent"];
@@ -74,7 +74,7 @@ export default function App() {
     setStatuses({});
     addEvent({ type: "message", from: "Eden · Coordinator", to: "Agent team", kind: "delegation", content: "The trip details are confirmed. I’m coordinating the specialist agents now and will bring their findings together into your travel plan." });
 
-    const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream", {
+    const response = await fetch(`${API_BASE_URL}/api/trips/plan/stream`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(trip),
     });
     if (!response.ok || !response.body) {
@@ -133,7 +133,7 @@ export default function App() {
     setError("");
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/chat/coordinator", {
+      const response = await fetch(`${API_BASE_URL}/api/chat/coordinator`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: conversation, conversation_id: conversationId }),
       });
       const data = await response.json().catch(() => ({}));
