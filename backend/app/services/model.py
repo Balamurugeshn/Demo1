@@ -25,11 +25,12 @@ When the traveler is ready, explain that they can start the agent workflow from 
 Keep replies concise and conversational. Conversation:
 """ + json.dumps(history[-16:], ensure_ascii=False)
     try:
-        response = _client().models.generate_content(
-            model=settings.gemini_model_id,
-            contents=prompt,
-            config=types.GenerateContentConfig(temperature=0.4, max_output_tokens=500),
-        )
+        with _client() as client:
+            response = client.models.generate_content(
+                model=settings.gemini_model_id,
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.4, max_output_tokens=500),
+            )
         return (response.text or "I can help plan your journey. Where would you like to go?").strip()
     except Exception as exc:
         logger.exception("Eden Coordinator Gemini request failed")
@@ -59,16 +60,17 @@ Consider this weather data: {json.dumps(weather)}. If no places are supplied, re
 The number of days should match the inclusive date range."""
 
     try:
-        response = _client().models.generate_content(
-            model=settings.gemini_model_id,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction="Return valid JSON only. Never invent place names.",
-                response_mime_type="application/json",
-                temperature=0.2,
-                max_output_tokens=1800,
-            ),
-        )
+        with _client() as client:
+            response = client.models.generate_content(
+                model=settings.gemini_model_id,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction="Return valid JSON only. Never invent place names.",
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                    max_output_tokens=1800,
+                ),
+            )
         parsed = json.loads(response.text or "")
         known = {p["name"] for p in places}
         days = parsed.get("days", [])
