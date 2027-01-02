@@ -3,32 +3,26 @@ import "./App.css";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
-const greeting = "Hello! I’m Eden, your travel companion. Where are you dreaming of going? Tell me a little about your trip and I’ll help you plan it step by step.";
+const greeting = "Hello! I’m Eden, your travel coordinator. Where would you like to go? You can tell me your starting point, destination, dates, budget and whether you prefer travelling by car or bike. We’ll plan it together.";
 
 export default function App() {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    { role: "assistant", content: greeting },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([{ role: "assistant", content: greeting }]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+  useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, loading]);
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = input.trim();
     if (!text || loading) return;
-
     const conversation = [...messages, { role: "user" as const, content: text }];
     setMessages(conversation);
     setInput("");
     setError("");
     setLoading(true);
-
     try {
       const response = await fetch("http://127.0.0.1:8000/api/chat/coordinator", {
         method: "POST",
@@ -36,16 +30,11 @@ export default function App() {
         body: JSON.stringify({ messages: conversation }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.detail || `Eden could not reply (HTTP ${response.status}).`);
-      }
-      if (typeof data.reply !== "string" || !data.reply.trim()) {
-        throw new Error("Eden returned an empty response. Please try again.");
-      }
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Eden could not reply (HTTP ${response.status}).`);
+      if (typeof data.reply !== "string" || !data.reply.trim()) throw new Error("Eden returned an empty response. Please try again.");
       setMessages(current => [...current, { role: "assistant", content: data.reply.trim() }]);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unable to reach Eden. Check that the backend is running.";
-      setError(message);
+      setError(err instanceof Error ? err.message : "Unable to reach Eden. Check that the backend is running.");
     } finally {
       setLoading(false);
     }
@@ -61,36 +50,36 @@ export default function App() {
   return (
     <main className="eden-page">
       <header className="site-nav">
-        <a className="wordmark" href="/" aria-label="Eden home"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a>
-        <nav aria-label="Main navigation"><a className="nav-active" href="#home">Discover</a><a href="#conversation">Plan with Eden</a></nav>
+        <a className="wordmark" href="#top" aria-label="Eden home"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a>
+        <nav aria-label="Main navigation"><a href="#top">Discover</a><a className="nav-active" href="#chat">Plan your trip</a></nav>
         <button className="new-chat" type="button" onClick={startNewChat}>New conversation <span>↗</span></button>
       </header>
 
-      <section className="travel-hero" id="home">
-        <div className="hero-shade" />
+      <section className="travel-hero" id="top">
+        <div className="hero-overlay" />
         <div className="hero-copy">
-          <p className="hero-kicker">A MORE PERSONAL WAY TO TRAVEL</p>
-          <h1>The world is<br />waiting <em>for you.</em></h1>
-          <p className="hero-description">Tell Eden what you have in mind. Your journey starts with a conversation.</p>
-          <a className="hero-link" href="#conversation">Start planning <span>↓</span></a>
+          <p className="hero-kicker">TRAVEL, THOUGHTFULLY PLANNED</p>
+          <h1>Find your<br />kind of <em>somewhere.</em></h1>
+          <p className="hero-description">One conversation. A thoughtful travel companion. A journey shaped around you.</p>
+          <a className="hero-link" href="#chat">Start a conversation <span>↗</span></a>
         </div>
-        <div className="hero-note"><span>✳</span><div><strong>Made around you</strong><small>Not another ordinary itinerary.</small></div></div>
-        <div className="hero-index">01 — EXPLORE MORE</div>
+        <div className="hero-stamp"><span>✳</span><small>YOUR JOURNEY<br />STARTS HERE</small></div>
+        <div className="hero-caption">EDEN — YOUR PERSONAL TRAVEL COORDINATOR</div>
       </section>
 
-      <section className="conversation-section" id="conversation">
-        <div className="conversation-intro">
-          <p className="section-kicker">YOUR TRAVEL CONCIERGE</p>
-          <h2>Every great trip<br />starts with <em>hello.</em></h2>
-          <p>Share your destination, dates, budget or even just an idea. Eden will ask the right questions and help shape your journey.</p>
-          <div className="intro-detail"><span>✳</span> Your coordinator, available whenever inspiration strikes.</div>
+      <section className="chat-section" id="chat">
+        <div className="chat-heading">
+          <p className="section-kicker">A LITTLE CHAT. A BIG ADVENTURE.</p>
+          <h2>Where shall we<br /><em>take you?</em></h2>
+          <p>Tell Eden what you have in mind. You don’t need all the details yet — we’ll work them out together.</p>
+          <div className="chat-promise"><span>✳</span> Car and bike journeys · India-first travel planning</div>
         </div>
 
         <section className="chat-card" aria-label="Chat with Eden">
           <div className="chat-topline">
             <div className="eden-avatar">e<span>✳</span></div>
-            <div className="chat-identity"><strong>Eden</strong><small><i /> AI TRAVEL COORDINATOR</small></div>
-            <span className="secure-label">HERE TO HELP</span>
+            <div className="chat-identity"><strong>Eden</strong><small><i /> YOUR AI TRAVEL COORDINATOR</small></div>
+            <span className="secure-label">ONLINE</span>
           </div>
           <div className="chat-history" aria-live="polite">
             {messages.map((message, index) => (
@@ -107,14 +96,14 @@ export default function App() {
           </div>
           {error && <p className="chat-error" role="alert">{error}</p>}
           <form className="chat-input-area" onSubmit={sendMessage}>
-            <input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden what you’re thinking…" aria-label="Message Eden" disabled={loading} />
-            <button type="submit" disabled={loading || !input.trim()} aria-label="Send message">Send <span>↗</span></button>
+            <input value={input} onChange={event => setInput(event.target.value)} placeholder="I’m thinking about a weekend trip to…" aria-label="Message Eden" disabled={loading} />
+            <button type="submit" disabled={loading || !input.trim()} aria-label="Send message">{loading ? "Thinking…" : "Send ↗"}</button>
           </form>
-          <p className="chat-footnote">Eden can help with destinations, travel dates, car or bike journeys and budgets.</p>
+          <p className="chat-footnote">Your conversation stays here while you plan. Start a new conversation whenever you like.</p>
         </section>
       </section>
 
-      <footer className="site-footer"><a className="wordmark" href="#home"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>POWERED BY AI · BUILT FOR YOUR JOURNEY</span></footer>
+      <footer className="site-footer"><a className="wordmark" href="#top"><span className="brand-mark">e</span> eden<span className="brand-period">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>POWERED BY AI · BUILT AROUND YOU</span></footer>
     </main>
   );
 }
