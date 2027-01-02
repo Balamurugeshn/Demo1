@@ -156,7 +156,7 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     mode = request.get("vehicle_mode", "car")
     places = state.get("places", [])
     if places:
-        itinerary = generate_itinerary(
+        itinerary = await asyncio.to_thread(generate_itinerary,
             request["destination"],
             request["start_date"].isoformat(),
             request["end_date"].isoformat(),
