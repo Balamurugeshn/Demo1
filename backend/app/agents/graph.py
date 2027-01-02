@@ -89,12 +89,81 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
 
 
 async def budget_agent(state: TravelState) -> dict[str, Any]:
+    """Estimate trip costs from traveller count, duration, route distance and vehicle type.
+
+    Prices are indicative INR assumptions, not live fuel, ticket or restaurant quotes.
+    """
     request = state["request"]
-    days = (request["end_date"] - request["start_date"]).days + 1
-    people = request["travelers"]
-    categories = {"food_estimate": 900 * people * days, "local_transport_estimate": 600 * people * days, "activities_estimate": 500 * people * days, "miscellaneous_estimate": 300 * people * days, "accommodation_estimate": 0}
-    total = sum(categories.values())
-    return {"budget": {"currency": request["currency"], "estimated_total": total, "user_budget": request["budget"], "remaining_or_over_budget": request["budget"] - total, "within_budget": total <= request["budget"], "categories": categories, "assumptions": ["Illustrative estimates, not live prices or quotes.", "Accommodation is excluded; live hotel rates are not connected.", "Intercity fares are excluded; local transport only is estimated."]}, "agent_status": {**state["agent_status"], "budget": "completed"}}
+    days = max(1, (request["end_date"] - request["start_date"]).days + 1)
+    people = max(1, int(request.get("travelers", 1)))
+    vehicle_mode = request.get("vehicle_mode", "car")
+    currency = request.get("currency", "INR").upper()
+
+    # Use actual routing results when available. The origin-to-destination leg is
+    # treated as a return journey; itinerary legs are added as local travel.
+    intercity = state.get("intercity_route") or {}
+    one_way_km = max(0.0, float(intercity.get("distance_km") or 0))
+    local_km = sum(
+        max(0.0, float(route.get("distance_km") or 0))
+        for route in state.get("routes", [])
+        if isinstance(route, dict) and not route.get("unavailable")
+    )
+    estimated_distance_km = (one_way_km * 2) + local_km
+
+    categories: dict[str, float | int] = {
+        "food_estimate": 350 * people * days,
+        "fuel_estimate": 0,
+        "activities_estimate": 0,
+        "miscellaneous_estimate": 100 * people * days,
+        "accommodation_estimate": 0,
+    }
+    assumptions = [
+        "Estimates are indicative planning figures, not live prices or confirmed quotes.",
+        "Food allowance assumes a modest ₹350 per person per day.",
+        "Paid attraction tickets are excluded because verified entry prices are not available.",
+        "Accommodation is excluded; add it separately for overnight trips.",
+    ]
+
+    if currency == "INR" and estimated_distance_km > 0:
+        mileage_kmpl = 40 if vehicle_mode == "motorcycle" else 12
+        assumed_fuel_price = 105  # indicative ₹/litre; not a live petrol price
+        fuel_litres = estimated_distance_km / mileage_kmpl
+        categories["fuel_estimate"] = round(fuel_litres * assumed_fuel_price)
+        assumptions.append(
+            f"Fuel uses {estimated_distance_km:.1f} km estimated total distance, "
+            f"{mileage_kmpl} km/L assumed {vehicle_mode} mileage and ₹{assumed_fuel_price}/L "
+            "indicative fuel price."
+        )
+    elif currency == "INR":
+        assumptions.append(
+            "A route distance was unavailable, so fuel cost is not guessed; check the route before travelling."
+        )
+    else:
+        assumptions.append(
+            "Fuel pricing is not estimated for this currency yet; no INR fuel rate has been applied."
+        )
+
+    if not intercity:
+        assumptions.append("Origin-to-destination routing was unavailable; the estimate excludes that travel leg.")
+    if not state.get("routes"):
+        assumptions.append("No verified local itinerary route distances were available.")
+
+    total = int(sum(float(value) for value in categories.values()))
+    user_budget = float(request["budget"])
+    return {
+        "budget": {
+            "currency": currency,
+            "estimated_total": total,
+            "user_budget": user_budget,
+            "remaining_or_over_budget": round(user_budget - total, 2),
+            "within_budget": total <= user_budget,
+            "estimated_distance_km": round(estimated_distance_km, 2),
+            "vehicle_mode": vehicle_mode,
+            "categories": categories,
+            "assumptions": assumptions,
+        },
+        "agent_status": {**state.get("agent_status", {}), "budget": "completed"},
+    }
 
 
 builder = StateGraph(TravelState)
