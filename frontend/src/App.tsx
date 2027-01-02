@@ -35,6 +35,20 @@ function dateLabel(value?: string) {
   return new Date(value + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+function downloadPlan(result: TripResult) {
+  const lines = ["EDEN • YOUR TRAVEL PLAN", result.origin + " → " + result.destination,
+    result.start_date + " – " + result.end_date, result.travelers + " traveller(s) · " + result.vehicle_mode,
+    "", ...result.itinerary.flatMap(day => ["DAY " + day.day_number + " — " + (day.theme || ""),
+      ...day.activities.map(a => [a.time, a.place, a.activity].filter(Boolean).join(" · ")), ""]),
+    "BUDGET ESTIMATE: " + (result.budget.currency || "INR") + " " + (result.budget.estimated_total ?? "Unknown"),
+    ...Object.entries(result.budget.categories || {}).map(([k,v]) => k.replace(/_/g," ") + ": " + v),
+    "", "NOTES", ...(result.notes || []), ...(result.budget.assumptions || []),
+    "", "SOURCES", ...(result.destination_research?.web_research?.sources || []).map(s => s.title + " — " + s.url)];
+  const url = URL.createObjectURL(new Blob([lines.join("\n")], {type:"text/plain;charset=utf-8"}));
+  const link = document.createElement("a"); link.href = url; link.download = "eden-" + result.trip_id.slice(0,8) + ".txt";
+  link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function App() {
   const [launching, setLaunching] = useState(true);
   const dismissLaunch = useCallback(() => setLaunching(false), []);
@@ -198,10 +212,10 @@ export default function App() {
       <header className="topbar">
         <a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a>
         <div className="topbar-note"><span className="online-dot" /> YOUR PERSONAL TRAVEL COMPANION</div>
-        <button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button>
+        <div className="topbar-actions">{result && !workflowRunning && <button className="quiet-button eden-download" onClick={() => downloadPlan(result)}>↓ Download plan</button>}<button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button></div>
       </header>
       <nav aria-label="Journey pages" style={{display:"flex", flexWrap:"wrap", alignItems:"center", justifyContent:"center", gap:12, padding:"16px 20px"}}>
-        {(["chat", "workflow", "plan"] as const).map((page, index) => <button key={page} type="button" className={screen === page ? "primary-action" : "quiet-button"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => setScreen(page)}>{index + 1}. {page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</button>)}
+        {(["chat", "workflow", "plan"] as const).map(page => <button key={page} type="button" className={screen === page ? "eden-nav-icon active" : "eden-nav-icon"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => setScreen(page)}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{page === "chat" ? <path d="M4 4h16v12H9l-5 4z M8 8h8 M8 12h6"/> : page === "workflow" ? <path d="M9 3h6v6H9z M3 15h6v6H3z M15 15h6v6h-6z M12 9v3H6v3 M12 12h6v3"/> : <path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/>}</svg><span>{page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</span></button>)}
       </nav>
 
       {screen === "chat" && <section className={`chat-screen${chatExpanded ? " chat-expanded" : ""}`}>
@@ -258,7 +272,7 @@ export default function App() {
       {screen === "plan" && result && <section className="plan-screen">
         <div className="plan-hero"><div className="eyebrow"><span>✳</span> MADE WITH CARE, BY EDEN</div><h1>Your next<br /><em>great escape.</em></h1><p>A journey from {result.origin} to {result.destination}, thoughtfully put together by your AI travel team.</p><div className="plan-hero-meta"><span>◷ {dateLabel(result.start_date)} – {dateLabel(result.end_date)}</span><span>♙ {result.travelers} traveller(s)</span><span>{result.vehicle_mode === "motorcycle" ? "🏍️" : "🚗"} {result.vehicle_mode}</span></div><div className="plan-illustration"><span className="plan-sun">☼</span><div className="plan-mountain m-one" /><div className="plan-mountain m-two" /><div className="plan-road" /><span className="plan-car">{result.vehicle_mode === "motorcycle" ? "🏍️" : "🚙"}</span></div></div>
         <div className="plan-content"><div className="plan-section-heading"><div><span className="eyebrow">THE ADVENTURE, DAY BY DAY</span><h2>Your itinerary</h2></div><span className="plan-reference">TRIP · {result.trip_id.slice(0, 8).toUpperCase()}</span></div>
-          <div className="itinerary-list">{result.itinerary?.map((day, index) => <article className="day-card" key={day.day_number}><div className="day-number"><small>DAY</small><strong>{String(day.day_number).padStart(2, "0")}</strong><span>{index === 0 ? "✳" : "✦"}</span></div><div className="day-details"><h3>{day.theme || `Discover ${result.destination}`}</h3><div className="activity-list">{day.activities?.map((activity, activityIndex) => <div className="activity" key={activityIndex}><span className="activity-time">{activity.time || ["Morning", "Afternoon", "Evening"][activityIndex] || "Explore"}</span><div><strong>{activity.place || "Explore nearby"}</strong><p>{activity.activity || "Enjoy your time and discover the destination."}</p></div></div>)}</div></div></article>)}</div>
+          <div className="itinerary-list">{result.itinerary?.map((day, index) => <article className="day-card" key={day.day_number}><div className="day-number"><small>DAY</small><strong>{String(day.day_number).padStart(2, "0")}</strong><span>{index === 0 ? "✳" : "✦"}</span></div><div className="day-details"><h3>{day.theme || `Discover ${result.destination}`}</h3><div className="activity-list">{!day.activities?.length && <p className="muted">No sourced attractions available for this day. Try refining your destination with Eden.</p>}{day.activities?.map((activity, activityIndex) => <div className="activity" key={activityIndex}><span className="activity-time">{activity.time || ["Morning", "Afternoon", "Evening"][activityIndex] || "Explore"}</span><div><strong>{activity.place || "Explore nearby"}</strong>{result.places?.find(p => p.name === activity.place && p.verification === "web_suggestion") && <small className="web-suggestion-label">Web suggestion · location not verified</small>}<p>{activity.activity || "Enjoy your time and discover the destination."}</p></div></div>)}</div></div></article>)}</div>
           {Boolean(result.destination_research?.route_stops?.length) && <section className="insight-card route-stop-card">
             <h3>Discover along the way</h3>
             <p>Mapped landmarks near your outbound road. These are optional; travel time and detours vary.</p>
@@ -270,7 +284,7 @@ export default function App() {
           </section>}
           {result.destination_research?.web_research?.status === "grounded" && <section className="insight-card live-research-card">
             <h3>Live travel research</h3><p>Source-linked findings checked {dateLabel(result.destination_research.web_research.checked_on)}. Prices and opening hours can change.</p>
-            {Boolean(result.destination_research.web_research.search_queries?.length) && <p className="research-query-list">Google Search: {result.destination_research.web_research.search_queries?.map((query, index) => <a key={index} href={`https://www.google.com/search?q=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">{query}</a>)}</p>}
+            {Boolean(result.destination_research.web_research.search_queries?.length) && <p className="research-query-list">Search queries: {result.destination_research.web_research.search_queries?.map((query, index) => <a key={index} href={`https://www.google.com/search?q=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">{query}</a>)}</p>}
             <div className="research-source-links">{result.destination_research.web_research.sources?.filter(source => source.url.startsWith("https://")).map((source, index) => <a key={`${source.url}-${index}`} href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ↗</a>)}</div>
           </section>}
           {result.destination_research?.web_research?.status === "unavailable" && <p className="budget-research-note">Live web research unavailable; existing map data and indicative estimates used.</p>}
