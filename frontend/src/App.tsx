@@ -6,6 +6,7 @@ type ChatSuggestion = string;
 type TripRequest = {
   origin: string; destination: string; start_date: string; end_date: string;
   travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
+  budget_preferences?: { food_total?: number | null; miscellaneous_total?: number | null };
   travel_group?: string | null; trip_vibe?: string | null; response_language?: "Tamil" | "Tanglish" | "English";
 };
 type WorkflowEvent = {
@@ -18,7 +19,7 @@ type TripResult = {
   places: Array<Record<string, any>>;
   intercity_route?: Record<string, any> | null;
   itinerary: Array<{ day_number: number; theme?: string; activities: Array<{ time?: string; place?: string; activity?: string }> }>;
-  budget: { estimated_total?: number; currency?: string; within_budget?: boolean; estimated_distance_km?: number; vehicle_mode?: string; categories?: Record<string, number>; breakdown?: Array<{ category: string; amount: number; explanation: string }>; assumptions?: string[]; destination_research_summary?: { status?: string; places_found?: number; places_with_fee_information?: number; explicitly_free_places?: number } };
+  budget: { estimated_total?: number; user_budget?: number; currency?: string; within_budget?: boolean; estimated_distance_km?: number; vehicle_mode?: string; categories?: Record<string, number>; breakdown?: Array<{ category: string; amount: number; explanation: string }>; assumptions?: string[]; destination_research_summary?: { status?: string; places_found?: number; places_with_fee_information?: number; explicitly_free_places?: number } };
   notes?: string[];
 };
 
@@ -47,6 +48,7 @@ export default function App() {
   const [chatExpanded, setChatExpanded] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const eventId = useRef(0);
+  const lastTripRef = useRef<TripRequest | null>(null);
 
   const feedBottomRef = useRef<HTMLDivElement>(null);
 
@@ -67,6 +69,7 @@ export default function App() {
   }
 
   async function runWorkflow(trip: TripRequest) {
+    lastTripRef.current = trip;
     setScreen("workflow");
     setWorkflowRunning(true);
     setResult(null);
@@ -134,7 +137,14 @@ export default function App() {
     setLoading(true);
     try {
       const response = await fetch(`${API_BASE_URL}/api/chat/coordinator`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: conversation, conversation_id: conversationId }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+          messages: conversation, conversation_id: conversationId,
+          budget_review: result && result.budget?.estimated_total !== undefined ? {
+            estimated_total: result.budget.estimated_total,
+            categories: result.budget.categories || {},
+            trip_request: lastTripRef.current,
+          } : undefined,
+        }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Eden could not reply (HTTP ${response.status}).`);
@@ -154,10 +164,14 @@ export default function App() {
 
   function discussBudget() {
     if (!result) return;
-    const estimated = Number(result.budget?.estimated_total || 0).toLocaleString("en-IN");
-    setMessages(current => [...current, { role: "assistant", content: `I noticed our estimate is above your budget. No worries — we can work on it together 😊\n\nThe current estimate is ₹${estimated}. Let’s look at a few ways to bring it down while keeping the best parts of your trip. Would you prefer to reduce travel distance, choose more economical activities, or adjust the trip pace? 💚` }]);
-    setInput(`The current estimate is ₹${estimated}. Please help me adjust the trip to fit the budget I originally shared, without changing my destination or travel dates unless I agree. 💚`);
-    setSuggestions(["Reduce the overall trip cost", "Keep the places, reduce other expenses", "Show me the cheapest practical option"]);
+    const currency = result.budget?.currency || "INR";
+    const amount = (value: number) => `${currency === "INR" ? "₹" : currency + " "}${value.toLocaleString("en-IN")}`;
+    const estimated = amount(Number(result.budget?.estimated_total || 0));
+    const food = amount(Number(result.budget?.categories?.food_estimate || 0));
+    const miscellaneous = amount(Number(result.budget?.categories?.miscellaneous_estimate || 0));
+    setMessages(current => [...current, { role: "assistant", content: `Let’s review the trip estimate together 😊\n\nThe current estimate is ${estimated}, including ${food} for food and ${miscellaneous} for miscellaneous expenses. Tell me which allowance you’d like to adjust, or if you’re open to changing the itinerary. I’ll recalculate after you confirm. 💚` }]);
+    setInput(`The current estimate is ${estimated}. Please help me adjust the trip to fit the budget I originally shared, without changing my destination or travel dates unless I agree. 💚`);
+    setSuggestions(["Reduce the food allowance", "Adjust miscellaneous expenses", "Show me cheaper itinerary options"]);
     setChatExpanded(false);
     setScreen("chat");
   }
@@ -165,6 +179,7 @@ export default function App() {
   function startNewChat() {
     if (loading || workflowRunning) return;
     setMessages([{ role: "assistant", content: greeting }]);
+    lastTripRef.current = null;
     setConversationId(null); setSuggestions([]);
     setInput(""); setError(""); setEvents([]); setStatuses({}); setResult(null); setScreen("chat");
   }
@@ -236,7 +251,7 @@ export default function App() {
         <div className="plan-content"><div className="plan-section-heading"><div><span className="eyebrow">THE ADVENTURE, DAY BY DAY</span><h2>Your itinerary</h2></div><span className="plan-reference">TRIP · {result.trip_id.slice(0, 8).toUpperCase()}</span></div>
           <div className="itinerary-list">{result.itinerary?.map((day, index) => <article className="day-card" key={day.day_number}><div className="day-number"><small>DAY</small><strong>{String(day.day_number).padStart(2, "0")}</strong><span>{index === 0 ? "✳" : "✦"}</span></div><div className="day-details"><h3>{day.theme || `Discover ${result.destination}`}</h3><div className="activity-list">{day.activities?.map((activity, activityIndex) => <div className="activity" key={activityIndex}><span className="activity-time">{activity.time || ["Morning", "Afternoon", "Evening"][activityIndex] || "Explore"}</span><div><strong>{activity.place || "Explore nearby"}</strong><p>{activity.activity || "Enjoy your time and discover the destination."}</p></div></div>)}</div></div></article>)}</div>
           <div className="plan-bottom-grid"><section className="insight-card weather-card"><span className="eyebrow">A LITTLE WEATHER CHECK</span><h3>Weather outlook</h3><p>{result.weather?.city || result.destination}</p>{result.weather?.forecast?.length ? result.weather.forecast.map((day: any) => <div className="weather-row" key={day.date}><span>{dateLabel(day.date)}</span><strong>{day.temperature_max_c}° / {day.temperature_min_c}°C</strong></div>) : <p className="muted">Forecast data is currently unavailable for these dates.</p>}</section>
-            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget && result.budget?.destination_research_summary?.status !== "unavailable" ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? (result.budget?.destination_research_summary?.status === "unavailable" ? "Partial estimate · ticket costs unknown" : "Within your budget") : "Over the planned budget"}</span>{result.budget?.estimated_distance_km !== undefined && <p className="budget-distance">Estimated travel distance: {result.budget.estimated_distance_km} km · {result.vehicle_mode === "motorcycle" ? "🏍️ Motorcycle" : "🚗 Car"}</p>}{result.budget?.categories && <div className="budget-breakdown">{Object.entries(result.budget.categories).map(([key, amount]) => <div className="budget-breakdown-row" key={key}><span>{({ food_estimate: "Food", fuel_estimate: "Fuel", activities_estimate: "Activities", miscellaneous_estimate: "Miscellaneous", accommodation_estimate: "Accommodation" } as Record<string, string>)[key] || key.replace(/_/g, " ")}</span><strong>₹{Number(amount).toLocaleString("en-IN")}</strong></div>)}</div>}{result.budget.breakdown?.length ? <div className="budget-explanation"><h4>How Eden calculated this estimate</h4>{result.budget.breakdown.map(item => <div className="budget-explanation-row" key={item.category}><strong>{item.category} · ₹{Number(item.amount).toLocaleString("en-IN")}</strong><p>{item.explanation}</p></div>)}</div> : null}{result.budget.destination_research_summary && <p className="budget-research-note">📍 {result.budget.destination_research_summary.status === "unavailable" ? "Live destination research unavailable; ticket prices not verified." : `Destination research: ${result.budget.destination_research_summary.places_found || 0} places found; fee information available for ${result.budget.destination_research_summary.places_with_fee_information || 0}.`}</p>}{!result.budget?.within_budget && <div className="budget-next-step"><p>That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>Discuss my budget with Eden <span>↗</span></button></div>}{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
+            <section className="insight-card budget-card"><span className="eyebrow">SPEND SMART, TRAVEL HAPPY</span><h3>Budget snapshot</h3><div className="budget-total">₹{Number(result.budget?.estimated_total || 0).toLocaleString("en-IN")}</div><p>Estimated trip cost · {result.budget?.currency || "INR"}</p><span className={result.budget?.within_budget && result.budget?.destination_research_summary?.status !== "unavailable" ? "budget-status good" : "budget-status"}>{result.budget?.within_budget ? (result.budget?.destination_research_summary?.status === "unavailable" ? "Partial estimate · ticket costs unknown" : "Within your budget") : "Over the planned budget"}</span>{result.budget?.estimated_distance_km !== undefined && <p className="budget-distance">Estimated travel distance: {result.budget.estimated_distance_km} km · {result.vehicle_mode === "motorcycle" ? "🏍️ Motorcycle" : "🚗 Car"}</p>}{result.budget?.categories && <div className="budget-breakdown">{Object.entries(result.budget.categories).map(([key, amount]) => <div className="budget-breakdown-row" key={key}><span>{({ food_estimate: "Food", fuel_estimate: "Fuel", activities_estimate: "Activities", miscellaneous_estimate: "Miscellaneous", accommodation_estimate: "Accommodation" } as Record<string, string>)[key] || key.replace(/_/g, " ")}</span><strong>₹{Number(amount).toLocaleString("en-IN")}</strong></div>)}</div>}{result.budget.breakdown?.length ? <div className="budget-explanation"><h4>How Eden calculated this estimate</h4>{result.budget.breakdown.map(item => <div className="budget-explanation-row" key={item.category}><strong>{item.category} · ₹{Number(item.amount).toLocaleString("en-IN")}</strong><p>{item.explanation}</p></div>)}</div> : null}{result.budget.destination_research_summary && <p className="budget-research-note">📍 {result.budget.destination_research_summary.status === "unavailable" ? "Live destination research unavailable; ticket prices not verified." : `Destination research: ${result.budget.destination_research_summary.places_found || 0} places found; fee information available for ${result.budget.destination_research_summary.places_with_fee_information || 0}.`}</p>}<div className="budget-next-step"><p>{result.budget?.within_budget ? "Want to spend less or adjust an allowance? We can refine the estimate together. 🤝" : "That’s okay — your journey isn’t locked in. Talk with Eden and we’ll find a better balance together. 🤝"}</p><button type="button" className="budget-discuss-button" onClick={discussBudget}>Discuss my budget with Eden <span>↗</span></button></div>{result.budget?.assumptions?.map(note => <small className="budget-note" key={note}>• {note}</small>)}</section></div>
           {result.notes?.length ? <div className="plan-notes"><strong>A note from Eden</strong>{result.notes.map(note => <p key={note}>{note}</p>)}</div> : null}
           <div className="plan-actions"><button className="primary-action" onClick={startNewChat}>Plan another journey ↗</button><button className="quiet-button" onClick={() => setScreen("workflow")}>View agent collaboration</button></div>
         </div>
