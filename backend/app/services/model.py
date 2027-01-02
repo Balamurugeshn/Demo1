@@ -1,12 +1,15 @@
 import json
 import logging
+from datetime import date
 from typing import Any
 
 from fastapi import HTTPException
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 
 from app.config import settings
+from app.schemas.trip import BudgetPreferences, TripPlanRequest
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,134 @@ def _parse_json_object(response_text: str | None, source: str) -> dict[str, Any]
     raise ValueError(f"{source} did not return a valid JSON object.")
 
 
-def generate_coordinator_reply(history: list[dict[str, str]]) -> dict[str, Any]:
+def _confirmation_copy(draft: dict, preferences: dict) -> tuple[str, list[str]]:
+    language = draft.get("response_language", "English")
+    currency = draft.get("currency", "INR")
+    prefix = "₹" if currency == "INR" else currency + " "
+    labels = {
+        "Tamil": ("உணவுக்கான ஒதுக்கீடு", "இதர செலவுகள்", "மொத்த பட்ஜெட்"),
+        "Tanglish": ("Food allowance", "Matha expenses", "Overall budget"),
+    }.get(language, ("Food allowance", "Miscellaneous allowance", "Overall budget"))
+    values = []
+    for label, key in zip(labels[:2], ("food_total", "miscellaneous_total")):
+        if preferences.get(key) is not None:
+            values.append(f"{label}: {prefix}{preferences[key]:g}")
+    if draft.get("budget") is not None:
+        values.append(f"{labels[2]}: {prefix}{draft['budget']:g}")
+    summary = " · ".join(values)
+    if language == "Tamil":
+        return (f"சரி! 🌿 {summary}. இது முழுப் பயணத்திற்கான ஒதுக்கீடு. செலவுகளை மீண்டும் கணக்கிடலாமா?", ["ஆம், திட்டத்தை புதுப்பிக்கவும்"])
+    if language == "Tanglish":
+        return (f"Seri! 🌿 {summary}. Ithu full trip allowance. Actual estimate-a marubadiyum calculate pannalama?", ["Yes, plan-a update pannunga"])
+    return (f"Got it! 🌿 {summary}. These allowances are for the whole trip; other costs still need to be checked. Shall I recalculate the plan?", ["Yes, update my plan"])
+
+
+def _coordinator_decision(
+    parsed: dict[str, Any], context: dict[str, Any], budget_review: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Retain explicit budget edits across turns and gate revised plans on confirmation."""
+    previous = dict(context.get("draft") or {})
+    if not previous and budget_review and budget_review.get("trip_request"):
+        previous = dict(budget_review["trip_request"])
+    draft = dict(previous)
+    candidate = parsed.get("trip_request")
+    if isinstance(candidate, dict):
+        for key in TripPlanRequest.model_fields:
+            if key != "budget_preferences" and candidate.get(key) is not None:
+                draft[key] = candidate[key]
+
+    old_preferences = dict(context.get("preferences") or previous.get("budget_preferences") or {})
+    preferences = dict(old_preferences)
+    updates = parsed.get("budget_updates")
+    invalid_updates = False
+    if isinstance(updates, dict):
+        try:
+            validated = BudgetPreferences.model_validate(updates)
+            preferences.update(validated.model_dump(exclude_unset=True))
+        except ValidationError:
+            invalid_updates = True
+    draft["budget_preferences"] = preferences
+    reply = str(parsed.get("reply") or "I can help plan your journey. Where would you like to go?")
+    suggestions = parsed.get("suggestions", [])
+    suggestions = [str(item).strip() for item in suggestions if str(item).strip()][:6] if isinstance(suggestions, list) else []
+
+    trip = None
+    try:
+        trip = TripPlanRequest.model_validate(draft).model_dump(mode="json")
+    except ValidationError:
+        pass
+    if trip is not None:
+        draft = trip
+        preferences = trip["budget_preferences"]
+
+    def comparable(value: dict) -> dict:
+        return {key: item for key, item in value.items()
+                if key not in {"response_language", "budget_preferences"} and item is not None}
+
+    old_prefs = BudgetPreferences.model_validate(old_preferences).model_dump()
+    new_prefs = BudgetPreferences.model_validate(preferences).model_dump()
+    changed = comparable(draft) != comparable(previous) or old_prefs != new_prefs
+    pending = bool(context.get("revision_pending"))
+    reviewing = bool(budget_review or pending)
+    ready = parsed.get("ready") is True and trip is not None and not invalid_updates
+
+    if reviewing:
+        confirmed = pending and not changed and parsed.get("confirm_revision") is True
+        if changed and trip is not None and not invalid_updates:
+            pending = True
+            ready = False
+            if old_prefs != new_prefs or parsed.get("ready") is True:
+                reply, suggestions = _confirmation_copy(draft, preferences)
+        elif confirmed and ready:
+            pending = False
+        else:
+            ready = False
+            if parsed.get("ready") is True and pending:
+                reply, suggestions = _confirmation_copy(draft, preferences)
+            elif parsed.get("ready") is True and not pending:
+                language = draft.get("response_language", "English")
+                reply = {
+                    "Tamil": "செலவைக் குறைக்க உணவு அல்லது இதர செலவுகளுக்கு எவ்வளவு ஒதுக்க விரும்புகிறீர்கள்? 🌿",
+                    "Tanglish": "Budget-a reduce panna food illa miscellaneous-ku evlo total allocate pannalam? 🌿",
+                }.get(language, "Let's make a specific change first. What total food or miscellaneous allowance would you prefer, or which part of the trip may I change? 🌿")
+                suggestions = []
+
+    if invalid_updates:
+        ready = False
+        reply = {
+            "Tamil": "செலவுக்கான சரியான தொகையை மீண்டும் சொல்ல முடியுமா?",
+            "Tanglish": "Expense amount-a correct-ah marubadiyum sollunga?",
+        }.get(draft.get("response_language"), "Could you clarify the expense amount? It needs to be a valid non-negative trip allowance. 🌿")
+        suggestions = []
+    return {
+        "reply": reply,
+        "suggestions": suggestions,
+        "trip_request": trip if ready else None,
+        "context": {"draft": draft, "preferences": preferences, "revision_pending": pending},
+    }
+
+
+def generate_coordinator_reply(
+    history: list[dict[str, str]],
+    context: dict[str, Any] | None = None,
+    budget_review: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # Exact confirmation suggestions are explicit user consent; use the saved
+    # proposal rather than relying on the model to reconstruct its amounts.
+    if context and context.get("revision_pending") and history:
+        confirmation = history[-1]["content"].strip().casefold()
+        confirmed_labels = {
+            "yes, update my plan", "ஆம், திட்டத்தை புதுப்பிக்கவும்",
+            "yes, plan-a update pannunga",
+        }
+        if confirmation in confirmed_labels:
+            language = (context.get("draft") or {}).get("response_language", "English")
+            reply = {
+                "Tamil": "சரி! 🌿 புதுப்பித்த செலவு ஒதுக்கீட்டின்படி மீண்டும் திட்டமிடுகிறேன்.",
+                "Tanglish": "Seri! 🌿 Updated allowance use panni thirumba calculate panren.",
+            }.get(language, "Perfect! 🌿 I’ll recalculate using your updated allowances.")
+            return _coordinator_decision({"reply": reply, "ready": True, "confirm_revision": True,
+                                          "budget_updates": {}}, context, budget_review)
     prompt = """You are Eden, a warm, thoughtful, highly capable travel-planning Coordinator Agent.
 Understand the traveller as well as the trip. Be natural, friendly, upbeat and empathetic; sound like a helpful travel buddy, not a formal customer-support bot. Use warm conversational phrasing, occasional light humour where appropriate, and 1–3 relevant emojis in a reply when they fit naturally. Do not overuse emojis or place them in every sentence. Never sound like a form or robotic questionnaire.
 
@@ -63,18 +193,25 @@ ESSENTIAL DETAILS:
 Collect origin, destination, start_date, end_date, travelers, budget, currency and vehicle_mode.
 vehicle_mode must be "car" or "motorcycle". Default currency is INR.
 Also capture travel_group and trip_vibe if shared; these are optional and must not block planning.
-Dates must be ISO YYYY-MM-DD. Interpret relative dates using today's date: 2027-01-02.
+Dates must be ISO YYYY-MM-DD. Interpret relative dates using today's date supplied below.
 Ask only one or two concise follow-up questions at a time. Do not ask again for details already given.
 Offer 3-6 concise suggestions when choices would help, including "Other / I'll type my own" when useful. Users can always type their own answer.
-When all essential details are known, set ready=true and say you are starting the agent team automatically. Optional group/vibe details must not block workflow start.
+For an initial trip only, when all essential details are known, set ready=true and say you are starting the agent team automatically. During a budget review, follow the revision rules below instead. Optional group/vibe details must not block workflow start.
 Never invent details. If an essential detail is uncertain, leave it null and ask. Keep replies concise, warm and human. Use relevant travel emojis sparingly (for example 🌿 🚗 🏍️ 🗺️ 😊 💚 ✨), while always matching the user’s language and script. If the user is discussing an existing result or wants a change, remain in conversation until they confirm the revised plan; do not trigger the workflow just because the original trip details are already known.
 Do not tell the user to press a button or start a workflow.
 
+STRUCTURED BUDGET REVISION:
+- The saved draft and last displayed estimate are supplied separately below. Use them, not a guessed price or fabricated total.
+- "budget" is the overall cap; individual allowances never replace it. A generic request to cut costs is NOT a request to change the overall cap. Change the cap only when the traveller explicitly gives a new overall budget. Extract explicit amounts in budget_updates, with food_total and miscellaneous_total representing the entire trip for all travellers. For a solo one-day trip "for food give only 100" means food_total:100. For a multi-day/group trip, clarify ambiguous scope; convert explicitly per-person/per-day amounts to a total using confirmed travellers and days. Never invent amounts. Use an empty object when there are no new edits; null only if the user explicitly requests restoring that default.
+- A generic request to reduce costs should lead to specific realistic choices using the actual category breakdown; do not arbitrarily reduce fuel, claim unknown prices are free, or assume a food allowance is adequate.
+- When the user chooses a new allowance, record budget_updates even if ready is false. Keep all other confirmed fields unchanged. Ask them to confirm the revised plan; don't promise a total or say the budget will be met until recalculated.
+- On a later turn, set confirm_revision=true and ready=true ONLY if the user clearly accepts the prior proposed changes and wants the revised plan. Do not set these flags for another edit, question, or ambiguous reply.
+- Always return known trip_request fields (a draft is allowed when ready=false). Do not put budget_preferences inside trip_request; use budget_updates for new explicit category changes.
 Return valid JSON only:
-{"reply":"your conversational reply","suggestions":["option 1","option 2"],"ready":false,"trip_request":null}
-When ready is true, trip_request must contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group, trip_vibe and response_language. Set response_language to Tamil, Tanglish or English based on the user's writing style. Use null for unknown optional values.
-Conversation:
-""" + json.dumps(history[-24:], ensure_ascii=False)
+{"reply":"your conversational reply","suggestions":["option 1","option 2"],"ready":false,"confirm_revision":false,"budget_updates":{},"trip_request":null}
+When ready is true, trip_request should contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group, trip_vibe and response_language. Set response_language to Tamil, Tanglish or English based on user preference. Use null for unknown optional values.
+Conversation and saved context:
+""" + json.dumps({"today": date.today().isoformat(), "messages": history[-24:], "saved_context": context or {}, "last_estimate": budget_review}, ensure_ascii=False)
     try:
         with _client() as client:
             response = client.models.generate_content(
@@ -84,23 +221,11 @@ Conversation:
                     system_instruction="Return valid JSON only. Do not add markdown fences. Match the user's language and script.",
                     response_mime_type="application/json",
                     temperature=0.35,
-                    max_output_tokens=900,
+                    max_output_tokens=1400,
                 ),
             )
         parsed = _parse_json_object(response.text, "Eden Coordinator")
-        reply = str(parsed.get("reply") or "I can help plan your journey. Where would you like to go?")
-        suggestions = parsed.get("suggestions", [])
-        if not isinstance(suggestions, list):
-            suggestions = []
-        suggestions = [str(item).strip() for item in suggestions if str(item).strip()][:6]
-        trip_request = parsed.get("trip_request") if parsed.get("ready") else None
-        if trip_request is not None:
-            required = {"origin", "destination", "start_date", "end_date", "travelers", "budget", "currency", "vehicle_mode"}
-            if not isinstance(trip_request, dict) or not required.issubset(trip_request):
-                trip_request = None
-            elif trip_request.get("vehicle_mode") not in {"car", "motorcycle"}:
-                trip_request = None
-        return {"reply": reply, "suggestions": suggestions, "trip_request": trip_request}
+        return _coordinator_decision(parsed, context or {}, budget_review)
     except HTTPException:
         raise
     except Exception as exc:
