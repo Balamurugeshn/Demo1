@@ -564,3 +564,27 @@ body { background: var(--cream); color: var(--ink); }
 @media (prefers-reduced-motion: reduce) {
   .chat-screen, .workflow-screen, .plan-screen { animation: none; }
 }
+
+
+.budget-distance {
+  margin: 12px 0 8px !important;
+  color: #527181 !important;
+  font-size: 10px !important;
+  font-weight: 650;
+}
+.budget-breakdown {
+  margin: 14px 0 4px;
+  padding: 12px 0;
+  border-top: 1px solid #e2eaed;
+  border-bottom: 1px solid #e2eaed;
+}
+.budget-breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  color: #58717d;
+  font-size: 11px;
+  text-transform: capitalize;
+}
+.budget-breakdown-row strong { color: #173e50; font-variant-numeric: tabular-nums; }
