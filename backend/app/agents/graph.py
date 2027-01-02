@@ -165,24 +165,38 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
     )
     estimated_distance_km = (one_way_km * 2) + local_km
 
+    preferences = request.get("budget_preferences") or {}
+    food_override = preferences.get("food_total")
+    miscellaneous_override = preferences.get("miscellaneous_total")
+    food_total = round(food_override, 2) if food_override is not None else 350 * people * days
+    miscellaneous_total = round(miscellaneous_override, 2) if miscellaneous_override is not None else 100 * people * days
+    money_prefix = "₹" if currency == "INR" else f"{currency} "
+    food_explanation = (
+        f"{money_prefix}{food_total:g} total for the whole trip, as requested by you. This is your allowance, not a verified meal price."
+        if food_override is not None else f"₹350 × {people} traveller(s) × {days} day(s), an indicative meal allowance."
+    )
+    miscellaneous_explanation = (
+        f"{money_prefix}{miscellaneous_total:g} total for the whole trip, as requested by you."
+        if miscellaneous_override is not None else f"₹100 × {people} traveller(s) × {days} day(s) for small incidental expenses."
+    )
     categories: dict[str, float | int] = {
-        "food_estimate": 350 * people * days,
+        "food_estimate": food_total,
         "fuel_estimate": 0,
         "activities_estimate": 0,
-        "miscellaneous_estimate": 100 * people * days,
+        "miscellaneous_estimate": miscellaneous_total,
         "accommodation_estimate": 0,
     }
     breakdown = [
-        {"category": "Food", "amount": categories["food_estimate"], "explanation": f"₹350 × {people} traveller(s) × {days} day(s), an indicative modest meal allowance."},
+        {"category": "Food", "amount": categories["food_estimate"], "explanation": food_explanation},
         {"category": "Fuel", "amount": 0, "explanation": "Waiting for a verified route distance; fuel is not guessed."},
         {"category": "Activities and entry fees", "amount": 0, "explanation": "Only verified numeric attraction fees can be included. Unknown prices are excluded, not invented."},
-        {"category": "Miscellaneous", "amount": categories["miscellaneous_estimate"], "explanation": f"₹100 × {people} traveller(s) × {days} day(s) for small incidental expenses."},
+        {"category": "Miscellaneous", "amount": categories["miscellaneous_estimate"], "explanation": miscellaneous_explanation},
         {"category": "Accommodation", "amount": 0, "explanation": "Excluded unless accommodation is requested and researched."},
     ]
     assumptions = [
         "Estimates are indicative planning figures, not live prices or confirmed quotes.",
-        "Food allowance assumes ₹350 per person per day.",
-        "Miscellaneous allowance assumes ₹100 per person per day.",
+        food_explanation,
+        miscellaneous_explanation,
         "Accommodation is excluded; add it separately for overnight trips.",
     ]
 
@@ -209,13 +223,14 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
     if not state.get("routes"):
         assumptions.append("No verified local itinerary route distances were available.")
 
-    total = int(sum(float(value) for value in categories.values()))
+    total = round(sum(float(value) for value in categories.values()), 2)
     user_budget = float(request["budget"])
     return {
         "budget": {
             "currency": currency,
             "estimated_total": total,
             "user_budget": user_budget,
+            "budget_preferences": preferences,
             "remaining_or_over_budget": round(user_budget - total, 2),
             "within_budget": total <= user_budget,
             "estimated_distance_km": round(estimated_distance_km, 2),
