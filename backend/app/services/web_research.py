@@ -1,6 +1,7 @@
 """Optional Gemini Google Search grounding, shared by itinerary and budget agents."""
 import json
 import logging
+import os
 import re
 from datetime import date
 from typing import Any
@@ -58,7 +59,57 @@ def grounded_findings(response: Any, today: date, names: set[str]) -> dict[str, 
     }
 
 
+def research_tavily(request: dict[str, Any], places: list[dict[str, Any]], api_key: str) -> dict[str, Any]:
+    """Share bounded, source-linked search excerpts without treating snippets as verified prices."""
+    import httpx
+
+    destination = str(request["destination"])[:150]
+    origin = str(request["origin"])[:150]
+    names = ", ".join(str(p["name"])[:100] for p in places[:8])
+    queries = [
+        f"{destination} tourism official attractions opening hours entry fees {names}",
+        f"{origin} {destination} petrol price today food accommodation travel costs",
+    ]
+    sources = []
+    excerpts = []
+    seen = set()
+    with httpx.Client(timeout=15.0) as client:
+        for query in queries:
+            try:
+                response = client.post(
+                    "https://api.tavily.com/search",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={"query": query[:400], "search_depth": "basic",
+                          "max_results": 4, "include_answer": False,
+                          "include_raw_content": False},
+                )
+                response.raise_for_status()
+                for item in response.json().get("results", []):
+                    url = item.get("url", "")
+                    if not isinstance(url, str) or urlparse(url).scheme != "https" or not urlparse(url).netloc or url in seen:
+                        continue
+                    seen.add(url)
+                    title = str(item.get("title") or "Web source")[:180]
+                    sources.append({"title": title, "url": url})
+                    excerpts.append(f"{title} ({url}): {str(item.get('content') or '')[:650]}")
+            except Exception as exc:
+                logger.warning("Tavily search unavailable: %s", type(exc).__name__)
+    return {
+        "status": "grounded" if sources else "unavailable",
+        "provider": "Tavily",
+        "checked_on": date.today().isoformat(),
+        "summary": "\n".join(excerpts)[:5500],
+        "sources": sources,
+        "search_queries": queries,
+        "fuel_price_inr": None,
+        "entry_fees_inr": {},
+    }
+
+
 def research_web(request: dict[str, Any], places: list[dict[str, Any]]) -> dict[str, Any]:
+    tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if tavily_key:
+        return research_tavily(request, places, tavily_key)
     if not settings.gemini_web_search_enabled:
         return {"status": "disabled", "sources": []}
     if not settings.gemini_api_key:
