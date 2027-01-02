@@ -1,10 +1,11 @@
 from datetime import date, datetime, timedelta, timezone
 import json
+import asyncio
 import logging
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -21,7 +22,12 @@ from app.services.model import generate_coordinator_reply
 from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
 
+from app.api.auth import current_user, admin_user
+from app.models.account import Account
+
 router = APIRouter()
+workflow_slots = asyncio.Semaphore(2)
+chat_slots = asyncio.Semaphore(2)
 logger = logging.getLogger(__name__)
 
 
@@ -72,7 +78,7 @@ async def route_search(
 
 
 @router.post("/chat/coordinator", tags=["Eden Chat"])
-async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
+def coordinator_chat(payload: dict[str, Any], account: Account = Depends(current_user)) -> dict[str, Any]:
     raw_messages = payload.get("messages", [])
     if not isinstance(raw_messages, list) or not raw_messages:
         raise HTTPException(status_code=422, detail="At least one chat message is required.")
@@ -105,7 +111,7 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
     with Session(get_engine()) as session:
         saved = session.get(ChatConversation, conversation_uuid) if conversation_uuid else None
-        if conversation_uuid and saved is None:
+        if conversation_uuid and (saved is None or saved.user_id != account.id):
             raise HTTPException(status_code=404, detail="Chat conversation not found.")
         context: dict[str, Any] = {}
         if saved is not None:
@@ -122,7 +128,7 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
         persisted_history = history + [{"role": "assistant", "content": decision["reply"],
                                         "trip_context": decision["context"]}]
         if saved is None:
-            saved = ChatConversation(messages=persisted_history)
+            saved = ChatConversation(messages=persisted_history, user_id=account.id)
             session.add(saved)
         else:
             saved.messages = persisted_history
@@ -139,8 +145,9 @@ async def coordinator_chat(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
-async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
-    state = await travel_graph.ainvoke({
+async def create_trip_plan(payload: TripPlanRequest, account: Account = Depends(current_user)) -> TripPlanResponse:
+    async with workflow_slots:
+        state = await travel_graph.ainvoke({
         "request": payload.model_dump(),
         "agent_status": {},
         "notes": [],
@@ -148,6 +155,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
     try:
         with Session(get_engine()) as session:
             trip = Trip(
+                user_id=account.id,
                 origin=payload.origin,
                 destination=payload.destination,
                 start_date=payload.start_date,
@@ -199,23 +207,23 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
         destination_research=state.get("destination_research", {}),
         itinerary=state.get("itinerary", []),
         budget=state.get("budget", {}),
-        agent_status=state.get("agent_status", {}),
+        agent_status=state.get("agent_status", {}) if account.role == "admin" else {},
         notes=state.get("notes", []),
     )
 
 
 @router.get("/trips", tags=["Trips"])
-def list_trips() -> list[dict]:
+def list_trips(account: Account = Depends(current_user)) -> list[dict]:
     with Session(get_engine()) as session:
-        trips = session.exec(select(Trip).order_by(Trip.created_at.desc())).all()
+        trips = session.exec(select(Trip).where(Trip.user_id == account.id).order_by(Trip.created_at.desc())).all()
         return [trip.model_dump(mode="json") for trip in trips]
 
 
 @router.get("/trips/{trip_id}", tags=["Trips"])
-def get_trip(trip_id: UUID) -> dict:
+def get_trip(trip_id: UUID, account: Account = Depends(current_user)) -> dict:
     with Session(get_engine()) as session:
         trip = session.get(Trip, trip_id)
-        if trip is None:
+        if trip is None or trip.user_id != account.id:
             raise HTTPException(status_code=404, detail="Trip not found.")
         itineraries = session.exec(
             select(Itinerary).where(Itinerary.trip_id == trip_id).order_by(Itinerary.day_number)
@@ -224,15 +232,15 @@ def get_trip(trip_id: UUID) -> dict:
         return {
             "trip": trip.model_dump(mode="json"),
             "itineraries": [item.model_dump(mode="json") for item in itineraries],
-            "result": saved.model_dump(mode="json") if saved else None,
+            "result": ({**saved.model_dump(mode="json"), "final_plan": {k: v for k, v in saved.final_plan.items() if k != "agent_status"}} if saved else None),
         }
 
 
 @router.delete("/trips/{trip_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["Trips"])
-def delete_trip(trip_id: UUID) -> None:
+def delete_trip(trip_id: UUID, account: Account = Depends(current_user)) -> None:
     with Session(get_engine()) as session:
         trip = session.get(Trip, trip_id)
-        if trip is None:
+        if trip is None or trip.user_id != account.id:
             raise HTTPException(status_code=404, detail="Trip not found.")
         for item in session.exec(select(Itinerary).where(Itinerary.trip_id == trip_id)).all():
             session.delete(item)
@@ -245,7 +253,7 @@ def delete_trip(trip_id: UUID) -> None:
 
 
 @router.post("/trips/plan/stream", tags=["Trips"])
-async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse:
+async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = Depends(current_user)) -> StreamingResponse:
     labels = {
         "coordinator": "Coordinator Agent",
         "weather": "Weather Agent",
@@ -287,6 +295,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
             # Persist the same result shape as the regular planning endpoint.
             with Session(get_engine()) as session:
                 trip = Trip(
+                user_id=account.id,
                     origin=payload.origin, destination=payload.destination,
                     start_date=payload.start_date, end_date=payload.end_date,
                     travelers=payload.travelers, budget=payload.budget, currency=payload.currency,
@@ -324,5 +333,21 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
             logger.exception("Trip planning stream failed unexpectedly")
             yield "event: error\ndata: " + json.dumps({"message": "Eden couldn’t finish this plan. Please try again shortly."}) + "\n\n"
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream",
+    async def limited_stream():
+        yield "event: queued\ndata: {}\n\n"
+        async with workflow_slots:
+            async for event in event_stream():
+                if account.role == "admin" or not event.startswith(("event: progress", "event: message")):
+                    yield event
+                else:
+                    yield "event: planning\ndata: {}\n\n"
+
+    return StreamingResponse(limited_stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/admin/trips", tags=["Admin"])
+def admin_trips(account: Account = Depends(admin_user), limit: int = Query(50, ge=1, le=100)):
+    with Session(get_engine()) as session:
+        rows = session.exec(select(Trip, Account, TripResult).join(Account, Trip.user_id == Account.id).outerjoin(TripResult, TripResult.trip_id == Trip.id).order_by(Trip.created_at.desc()).limit(limit)).all()
+        return [{"trip": trip.model_dump(mode="json"), "user": {"id": str(owner.id), "name": owner.name}, "budget": result.budget_data if result else {}, "agent_status": result.final_plan.get("agent_status", {}) if result else {}} for trip, owner, result in rows]
