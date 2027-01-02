@@ -8,6 +8,7 @@ from sqlmodel import Field, SQLModel
 
 class ChatConversation(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID | None = Field(default=None, foreign_key="account.id", index=True)
     messages: list[dict[str, Any]] = Field(
         default_factory=list,
         sa_column=Column(JSON, nullable=False),
