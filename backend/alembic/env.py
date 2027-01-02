@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.config import settings
-from app.models import Itinerary, Trip  # noqa: F401
+from app.models import ChatConversation, Itinerary, Trip, TripResult  # noqa: F401
 from sqlmodel import SQLModel
 
 config = context.config
