@@ -41,7 +41,15 @@ export default function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const eventId = useRef(0);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, loading, events]);
+  const feedBottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (screen === "chat") bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [screen, messages, loading]);
+
+  useEffect(() => {
+    if (screen === "workflow") feedBottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [screen, events]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
@@ -195,7 +203,7 @@ export default function App() {
           <section className="message-board"><div className="board-heading"><div><span className="eyebrow">LIVE AGENT CONVERSATION</span><h2>Behind the scenes</h2></div><span className="message-count">{events.length} updates</span></div>
             <div className="message-feed">{events.length === 0 && <p className="feed-empty">Eden is preparing the first delegation…</p>}
               {events.map(item => item.type === "message" ? <article className="agent-message" key={item.id}><div className="message-route"><strong>{item.from}</strong><span>→</span><strong>{item.to}</strong><small>{item.kind === "request" ? "REQUEST" : item.kind === "delegation" ? "COORDINATION" : "RESPONSE"}</small></div><p>{item.content}</p></article> : <div className="event-line" key={item.id}><span>{item.status === "completed" ? "✓" : "◌"}</span><strong>{item.label}</strong><small>{item.status}</small></div>)}
-              <div ref={bottomRef} />
+              <div ref={feedBottomRef} />
             </div>
           </section>
         </div>
