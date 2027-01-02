@@ -175,6 +175,7 @@ async def create_trip_plan(payload: TripPlanRequest) -> TripPlanResponse:
         places=state.get("places", []),
         routes=state.get("routes", []),
         intercity_route=state.get("intercity_route"),
+        destination_research=state.get("destination_research", {}),
         itinerary=state.get("itinerary", []),
         budget=state.get("budget", {}),
         agent_status=state.get("agent_status", {}),
@@ -288,7 +289,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                 start_date=payload.start_date, end_date=payload.end_date, travelers=payload.travelers,
                 currency=payload.currency, vehicle_mode=payload.vehicle_mode,
                 weather=state.get("weather", {}), places=state.get("places", []), routes=state.get("routes", []),
-                intercity_route=state.get("intercity_route"), itinerary=state.get("itinerary", []),
+                intercity_route=state.get("intercity_route"), destination_research=state.get("destination_research", {}), itinerary=state.get("itinerary", []),
                 budget=state.get("budget", {}), agent_status=state.get("agent_status", {}),
                 notes=state.get("notes", []),
             )
