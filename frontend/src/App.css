@@ -92,6 +92,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .agent-orbit { position: absolute; z-index: 5; display: flex; align-items: center; flex-direction: column; gap: 9px; color: white; font-size: 9px; font-weight: 800; letter-spacing: .14em; text-shadow: 0 2px 5px #0007; }
 .agent-character { display: grid; place-items: center; width: 78px; height: 78px; border: 4px solid #fff; border-radius: 50%; background: #f8f5e9; color: #315b3d; font-size: 36px; box-shadow: 0 9px 25px #172b2455; animation: agentFloat 4.4s ease-in-out infinite; }
 .orbit-weather { left: 17%; top: 145px; }
+.orbit-destination { left: 37%; top: 48px; }
+.orbit-destination .agent-character { animation-delay: -1.2s; }
 .orbit-places { right: 17%; top: 128px; }
 .orbit-budget { right: 29%; bottom: 45px; }
 .orbit-places .agent-character { animation-delay: -.8s; }
