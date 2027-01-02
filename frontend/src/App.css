@@ -588,3 +588,37 @@ body { background: var(--cream); color: var(--ink); }
   text-transform: capitalize;
 }
 .budget-breakdown-row strong { color: #173e50; font-variant-numeric: tabular-nums; }
+
+
+.budget-explanation {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(24, 55, 69, 0.12);
+}
+.budget-explanation h4 {
+  margin: 0 0 12px;
+  color: #17384a;
+  font-size: 0.96rem;
+}
+.budget-explanation-row {
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(24, 55, 69, 0.08);
+}
+.budget-explanation-row strong {
+  display: block;
+  color: #174b58;
+  font-size: 0.86rem;
+}
+.budget-explanation-row p,
+.budget-research-note {
+  margin: 5px 0 0;
+  color: #6c7b84;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+.budget-research-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 2px solid #159b94;
+  background: rgba(21, 155, 148, 0.06);
+}
