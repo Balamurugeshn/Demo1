@@ -200,6 +200,9 @@ export default function App() {
         <div className="topbar-note"><span className="online-dot" /> YOUR PERSONAL TRAVEL COMPANION</div>
         <button className="quiet-button" onClick={startNewChat} disabled={loading || workflowRunning}>＋ New journey</button>
       </header>
+      <nav aria-label="Journey pages" style={{display:"flex", flexWrap:"wrap", alignItems:"center", justifyContent:"center", gap:12, padding:"16px 20px"}}>
+        {(["chat", "workflow", "plan"] as const).map((page, index) => <button key={page} type="button" className={screen === page ? "primary-action" : "quiet-button"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => setScreen(page)}>{index + 1}. {page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</button>)}
+      </nav>
 
       {screen === "chat" && <section className={`chat-screen${chatExpanded ? " chat-expanded" : ""}`}>
         <div className="chat-intro">
@@ -278,6 +281,10 @@ export default function App() {
         </div>
       </section>}
 
+      <nav aria-label="Previous and next journey pages" style={{display:"flex", justifyContent:"space-between", flexWrap:"wrap", gap:12, padding:"20px 5%"}}>
+        {screen !== "chat" && <button type="button" className="quiet-button" onClick={() => setScreen(screen === "plan" ? "workflow" : "chat")}>← Previous</button>}
+        {screen !== "plan" && <button type="button" className="primary-action" disabled={screen === "chat" ? !events.length && !workflowRunning && !result : !result || workflowRunning} onClick={() => setScreen(screen === "chat" ? "workflow" : "plan")}>Next →</button>}
+      </nav>
       <footer className="footer"><a className="brand" href="#" onClick={event => { event.preventDefault(); setScreen("chat"); }}><span className="brand-symbol">e</span> eden<span className="brand-dot">.</span></a><span>GO SOMEWHERE MEANINGFUL.</span><span>YOUR JOURNEY, THOUGHTFULLY PLANNED.</span></footer>
     </main>
   );
