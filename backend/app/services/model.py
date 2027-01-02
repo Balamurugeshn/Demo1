@@ -17,6 +17,28 @@ def _client() -> genai.Client:
     return genai.Client(api_key=settings.gemini_api_key)
 
 
+def _parse_json_object(response_text: str | None, source: str) -> dict[str, Any]:
+    """Parse a JSON object even if the model adds surrounding prose or markdown fences."""
+    if not response_text or not response_text.strip():
+        raise ValueError(f"{source} returned an empty response.")
+
+    text = response_text.strip()
+    decoder = json.JSONDecoder()
+
+    # Gemini is instructed to return JSON, but tolerate accidental text before/after it.
+    for index, character in enumerate(text):
+        if character != "{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+
+    raise ValueError(f"{source} did not return a valid JSON object.")
+
+
 def generate_coordinator_reply(history: list[dict[str, str]]) -> dict[str, Any]:
     prompt = """You are Eden, a warm, thoughtful, highly capable travel-planning Coordinator Agent.
 Understand the traveller as well as the trip. Be natural, friendly and empathetic; never sound like a form or robotic questionnaire.
@@ -65,7 +87,7 @@ Conversation:
                     max_output_tokens=900,
                 ),
             )
-        parsed = json.loads(response.text or "{}")
+        parsed = _parse_json_object(response.text, "Eden Coordinator")
         reply = str(parsed.get("reply") or "I can help plan your journey. Where would you like to go?")
         suggestions = parsed.get("suggestions", [])
         if not isinstance(suggestions, list):
@@ -84,6 +106,7 @@ Conversation:
     except Exception as exc:
         logger.exception("Eden Coordinator Gemini request failed")
         raise HTTPException(status_code=502, detail=f"Eden could not generate a reply: {type(exc).__name__}. Check the backend terminal for the full error.") from exc
+
 
 def generate_itinerary(
     destination: str,
@@ -124,18 +147,29 @@ The number of days should match the inclusive date range."""
                     max_output_tokens=1800,
                 ),
             )
-        parsed = json.loads(response.text or "")
+        parsed = _parse_json_object(response.text, "Eden itinerary generator")
         known = {p["name"] for p in places}
         days = parsed.get("days", [])
+        if not isinstance(days, list):
+            raise ValueError("Eden itinerary generator returned an invalid days list.")
         for day in days:
+            if not isinstance(day, dict):
+                continue
+            activities = day.get("activities", [])
+            if not isinstance(activities, list):
+                day["activities"] = []
+                continue
             day["activities"] = [
                 activity
-                for activity in day.get("activities", [])
-                if activity.get("place") in known
+                for activity in activities
+                if isinstance(activity, dict) and activity.get("place") in known
             ]
         return days
+    except HTTPException:
+        raise
     except Exception as exc:
+        logger.exception("Eden itinerary Gemini request failed")
         raise HTTPException(
             status_code=502,
-            detail="Gemini itinerary generation failed; check model access, API key and quota.",
+            detail=f"Gemini itinerary generation failed: {type(exc).__name__}. Check the backend terminal for details.",
         ) from exc
