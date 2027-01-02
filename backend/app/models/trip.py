@@ -6,6 +6,7 @@ from sqlmodel import Field, SQLModel
 
 class Trip(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: UUID | None = Field(default=None, foreign_key="account.id", index=True)
     origin: str = Field(max_length=120, index=True)
     destination: str = Field(max_length=120, index=True)
     start_date: date
