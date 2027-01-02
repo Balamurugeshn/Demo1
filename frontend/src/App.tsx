@@ -43,6 +43,10 @@ export default function App() {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, loading, events]);
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  }, [screen]);
+
   function addEvent(event: Omit<WorkflowEvent, "id">) {
     setEvents(current => [...current, { ...event, id: ++eventId.current }]);
   }
