@@ -1,3 +1,7 @@
+import asyncio
+import logging
+from collections import OrderedDict
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -7,66 +11,151 @@ from app.config import settings
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_FALLBACK_URL = "https://overpass.private.coffee/api/interpreter"
+logger = logging.getLogger(__name__)
+# Small, per-worker caches reduce duplicate calls to community services.
+_CACHE_TTL_SECONDS = 900
+_CACHE_LIMIT = 128
+_city_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_attraction_cache: OrderedDict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = OrderedDict()
+_geocode_lock = asyncio.Lock()
+_last_geocode_request = 0.0
+
+
+def _cached(cache, key):
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    expires, value = entry
+    if expires <= monotonic():
+        cache.pop(key, None)
+        return None
+    cache.move_to_end(key)
+    return value
+
+
+def _remember(cache, key, value):
+    cache[key] = (monotonic() + _CACHE_TTL_SECONDS, value)
+    cache.move_to_end(key)
+    while len(cache) > _CACHE_LIMIT:
+        cache.popitem(last=False)
+
+
 TOURISM_CATEGORIES = {"attraction", "museum", "gallery", "viewpoint", "zoo", "theme_park"}
 
 
 async def search_city(city: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": settings.user_agent}) as client:
-        try:
-            response = await client.get(
-                NOMINATIM_URL,
-                params={"q": city, "format": "jsonv2", "limit": 1},
-            )
-            response.raise_for_status()
-            results = response.json()
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="OpenStreetMap geocoding is unavailable.") from exc
-    if not results:
-        raise HTTPException(status_code=404, detail=f"Location '{city}' was not found.")
-    item = results[0]
-    return {
-        "name": item.get("name") or city,
-        "display_name": item.get("display_name"),
-        "latitude": float(item["lat"]),
-        "longitude": float(item["lon"]),
-    }
+    global _last_geocode_request
+    key = city.strip().casefold()
+    async with _geocode_lock:
+        cached = _cached(_city_cache, key)
+        if cached is not None:
+            return cached
+        # Public Nominatim requires at most one request per second.
+        await asyncio.sleep(max(0.0, 1.1 - (monotonic() - _last_geocode_request)))
+        _last_geocode_request = monotonic()
+        async with httpx.AsyncClient(timeout=20, headers={"User-Agent": settings.user_agent}) as client:
+            try:
+                response = await client.get(
+                    NOMINATIM_URL,
+                    params={"q": city, "format": "jsonv2", "limit": 1},
+                )
+                response.raise_for_status()
+                results = response.json()
+                if not isinstance(results, list):
+                    raise ValueError("Unexpected Nominatim response format")
+                if not results:
+                    raise HTTPException(status_code=404, detail=f"Location '{city}' was not found.")
+                item = results[0]
+                location = {
+                    "name": item.get("name") or city,
+                    "display_name": item.get("display_name"),
+                    "latitude": float(item["lat"]),
+                    "longitude": float(item["lon"]),
+                }
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                logger.warning("Nominatim geocoding failed: %s", type(exc).__name__)
+                if isinstance(exc, httpx.HTTPStatusError):
+                    logger.warning("Nominatim returned HTTP %s", exc.response.status_code)
+                raise HTTPException(status_code=502, detail="OpenStreetMap geocoding is unavailable.") from exc
+        _remember(_city_cache, key, location)
+        return location
+
+
+async def _fetch_overpass(query: str) -> list[dict[str, Any]]:
+    last_error: Exception | None = None
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(22, connect=6),
+        headers={"User-Agent": settings.user_agent},
+    ) as client:
+        for index, endpoint in enumerate((OVERPASS_URL, OVERPASS_FALLBACK_URL)):
+            if index:
+                await asyncio.sleep(1)
+            try:
+                response = await client.post(endpoint, data={"data": query})
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
+                    raise ValueError("Unexpected Overpass response format")
+                # Overpass sometimes returns HTTP 200 with a runtime-error remark.
+                if payload.get("remark"):
+                    raise ValueError("Overpass returned an incomplete result")
+                return payload["elements"]
+            except httpx.HTTPStatusError as exc:
+                last_error = exc
+                code = exc.response.status_code
+                logger.warning("Overpass request failed: endpoint=%s status=%s", endpoint, code)
+                # Respect rate limits and access restrictions rather than bypassing them.
+                if code != 408 and not 500 <= code < 600:
+                    break
+            except (httpx.RequestError, ValueError) as exc:
+                last_error = exc
+                logger.warning("Overpass request failed: endpoint=%s error=%s", endpoint, type(exc).__name__)
+    raise HTTPException(status_code=502, detail="OpenStreetMap attraction search is unavailable.") from last_error
 
 
 async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]:
+    key = (city.strip().casefold(), limit)
+    cached = _cached(_attraction_cache, key)
+    if cached is not None:
+        return cached
     location = await search_city(city)
     lat, lon = location["latitude"], location["longitude"]
-    south, north, west, east = lat - 0.12, lat + 0.12, lon - 0.12, lon + 0.12
-    query = f"""[out:json][timeout:20];(
-      node["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
-      way["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
-      relation["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park"]({south},{west},{north},{east});
-    );out center tags;"""
-    async with httpx.AsyncClient(timeout=35, headers={"User-Agent": settings.user_agent}) as client:
-        try:
-            response = await client.post(OVERPASS_URL, data={"data": query})
-            response.raise_for_status()
-            elements = response.json().get("elements", [])
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="OpenStreetMap attraction search is unavailable.") from exc
+    # Search named attractions in a bounded area, with limited server runtime/output.
+    max_results = min(max(limit * 4, 12), 120)
+    query = f"""[out:json][timeout:12];
+      nwr["tourism"~"^(attraction|museum|gallery|viewpoint|zoo|theme_park)$"]["name"](around:10000,{lat},{lon});
+      out center tags {max_results};"""
+    elements = await _fetch_overpass(query)
     places: list[dict[str, Any]] = []
     seen: set[str] = set()
     for element in elements:
+        if not isinstance(element, dict):
+            continue
         tags = element.get("tags", {})
+        if not isinstance(tags, dict):
+            continue
         name = tags.get("name")
         category = tags.get("tourism")
         center = element.get("center", element)
         if (
-            not name or category not in TOURISM_CATEGORIES
-            or name.casefold() in seen or "lat" not in center or "lon" not in center
+            not isinstance(name, str) or not name or not isinstance(category, str) or category not in TOURISM_CATEGORIES
+            or name.casefold() in seen or not isinstance(center, dict) or "lat" not in center or "lon" not in center
         ):
+            continue
+        try:
+            latitude, longitude = float(center["lat"]), float(center["lon"])
+        except (TypeError, ValueError):
+            continue
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             continue
         seen.add(name.casefold())
         places.append({
             "name": name,
             "category": category,
             "description": tags.get("description"),
-            "latitude": float(center["lat"]),
-            "longitude": float(center["lon"]),
+            "latitude": latitude,
+            "longitude": longitude,
             "fee": tags.get("fee"),
             "charge": tags.get("charge"),
             "opening_hours": tags.get("opening_hours"),
@@ -76,4 +165,5 @@ async def search_attractions(city: str, limit: int = 12) -> list[dict[str, Any]]
         })
         if len(places) >= limit:
             break
+    _remember(_attraction_cache, key, places)
     return places
