@@ -227,13 +227,14 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
     labels = {
         "coordinator": "Coordinator Agent",
         "weather": "Weather Agent",
+        "destination": "Destination Research Agent",
         "itinerary": "Places & Itinerary Agent",
         "budget": "Budget Agent",
     }
 
     async def event_stream():
         state: dict[str, Any] = {"request": payload.model_dump(), "agent_status": {}, "notes": []}
-        order = ["coordinator", "weather", "itinerary", "budget"]
+        order = ["coordinator", "weather", "destination", "itinerary", "budget"]
         try:
             yield "event: progress\ndata: " + json.dumps({"agent": "coordinator", "label": labels["coordinator"], "status": "running"}) + "\n\n"
             async for update in travel_graph.astream(state, stream_mode="updates"):
@@ -244,8 +245,9 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                         summaries = {
                             "coordinator": "Validated the trip request and delegated the planning tasks.",
                             "weather": f"Weather service returned {len(state.get('weather', {}).get('forecast', []))} forecast entries for {payload.destination}." if state.get("weather", {}).get("forecast") else "Weather service returned no forecast; the workflow will continue without inventing weather data.",
+                            "destination": f"Destination research found {state.get('destination_research', {}).get('places_found', 0)} attraction listings and {state.get('destination_research', {}).get('places_with_fee_information', 0)} with fee information.",
                             "itinerary": f"Places service returned {len(state.get('places', []))} places and the itinerary service prepared {len(state.get('itinerary', []))} day entries.",
-                            "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}.",
+                            "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}, with an itemised explanation.",
                         }
                         yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\n\n"
                         yield "event: message\ndata: " + json.dumps({"from": labels[node], "to": "Coordinator Agent" if node != "coordinator" else "Agent team", "kind": "response" if node != "coordinator" else "delegation", "content": summaries[node]}) + "\n\n"
@@ -254,8 +256,9 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                             next_node = order[next_index]
                             requests = {
                                 "weather": f"Retrieve the forecast for {payload.destination} between {payload.start_date} and {payload.end_date}.",
-                                "itinerary": f"Find attractions and prepare a day-by-day itinerary for {payload.destination}.",
-                                "budget": f"Estimate trip costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}.",
+                                "destination": f"Research {payload.destination}: find visitor attractions, available entry-fee information, opening hours and useful destination details. Do not invent missing prices.",
+                                "itinerary": f"Use the researched destination places to prepare a day-by-day itinerary for {payload.destination}.",
+                                "budget": f"Use actual route distances and destination research to estimate costs for {payload.travelers} traveler(s) within {payload.budget} {payload.currency}. Explain every calculation and identify unknown prices.",
                             }
                             yield "event: message\ndata: " + json.dumps({"from": "Coordinator Agent", "to": labels[next_node], "kind": "request", "content": requests[next_node]}) + "\n\n"
                             yield "event: progress\ndata: " + json.dumps({"agent": next_node, "label": labels[next_node], "status": "running"}) + "\n\n"
@@ -274,7 +277,7 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                     trip_id=trip.id, weather_data=state.get("weather", {}),
                     budget_data=state.get("budget", {}),
                     final_plan={"places": state.get("places", []), "routes": state.get("routes", []),
-                                "intercity_route": state.get("intercity_route"), "itinerary": state.get("itinerary", []),
+                                "intercity_route": state.get("intercity_route"), "destination_research": state.get("destination_research", {}), "itinerary": state.get("itinerary", []),
                                 "agent_status": state.get("agent_status", {}), "notes": state.get("notes", []),
                                 "vehicle_mode": payload.vehicle_mode},
                 ))
