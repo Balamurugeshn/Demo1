@@ -64,6 +64,7 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
         state.get("weather", {}),
         request.get("travel_group"),
         request.get("trip_vibe"),
+        request.get("response_language", "English"),
     )
     selected = _unique_itinerary_places(itinerary, places)
     routes: list[dict[str, Any]] = []
