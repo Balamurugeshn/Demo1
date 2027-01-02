@@ -55,7 +55,16 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
     request = state["request"]
     mode = request.get("vehicle_mode", "car")
     places = await search_attractions(request["destination"])
-    itinerary = generate_itinerary(request["destination"], request["start_date"].isoformat(), request["end_date"].isoformat(), request["travelers"], places, state.get("weather", {}))
+    itinerary = generate_itinerary(
+        request["destination"],
+        request["start_date"].isoformat(),
+        request["end_date"].isoformat(),
+        request["travelers"],
+        places,
+        state.get("weather", {}),
+        request.get("travel_group"),
+        request.get("trip_vibe"),
+    )
     selected = _unique_itinerary_places(itinerary, places)
     routes: list[dict[str, Any]] = []
     for first, second in zip(selected, selected[1:]):
