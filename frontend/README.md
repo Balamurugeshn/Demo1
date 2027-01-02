@@ -1,22 +1,11 @@
-# Frontend
+# Eden web app
 
-React + TypeScript web interface powered by Vite.
+Follow the [full setup guide](../README.md) to prepare the API. From `frontend/`, copy [.env.example](.env.example) to `.env.local` once. Set `VITE_API_BASE_URL` to the backend origin without `/api`. The optional `VITE_GOOGLE_CLIENT_ID` must match the backend Google web client ID. All Vite variables exposed to the browser are public.
 
-## Setup
-
-From this directory:
-
-```bash
+```sh
 npm install
-npm run dev
+npm run build
+npm run dev -- --port 5173 --strictPort
 ```
 
-Vite will print the local development URL (normally `http://localhost:5173`).
-
-## Planned screens
-
-- Travel request form
-- Generated day-by-day itinerary
-- Weather overview
-- Estimated budget
-- Saved trips
+Open [Eden](http://localhost:5173). Restart Vite after changing local values. See [Google Sign-In](../README.md#7-add-google-sign-in) and [Vercel deployment](../README.md#10-deploy-the-frontend-to-vercel).

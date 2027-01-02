@@ -1,63 +1,21 @@
-# Backend
+# Eden API
 
-FastAPI backend for the Travel Planning Multi-Agent AI application.
+Start with the [full setup guide](../README.md#1-get-the-code-and-tools) for Python 3.12+, uv, PostgreSQL, Gemini, JWT, optional Google Sign-In, search and Render. Copy [.env.example](.env.example) to `.env` once and fill it in using [step 4](../README.md#4-configure-the-backend-and-create-a-jwt-secret).
 
-## Requirements
+From `backend/` with the correct database selected, run the following.
 
-- Python 3.12+
-- uv
-- PostgreSQL 15+
-- Google Gemini API key for AI itinerary generation
-
-## Local setup
-
-Run in PowerShell from `backend/`:
-
-```powershell
+```sh
 uv sync
-Copy-Item .env.example .env
+uv run --env-file .env alembic upgrade head
+uv run --env-file .env alembic current
+uv run --env-file .env uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Set `DATABASE_URL` in `.env` to your local PostgreSQL database. URL-encode special characters in the password (for example, `@` becomes `%40`). Set `GEMINI_API_KEY` to a key created in Google AI Studio. Keep `.env` private and never commit it.
+[Swagger](http://127.0.0.1:8000/docs) · [Database health](http://127.0.0.1:8000/api/health/database) · [API reference](../README.md#api-reference) · [Troubleshooting](../README.md#troubleshooting)
 
-```powershell
-uv run alembic upgrade head
-uv run fastapi dev app/main.py
-```
+Run tests and lint separately from the server.
 
-Swagger: http://127.0.0.1:8000/docs
-
-## Phase 3 integrations
-
-- Weather: Open-Meteo geocoding and forecast APIs; no API key. Forecast is limited to the available forecast window.
-- Places: OpenStreetMap Nominatim and Overpass APIs. Respect their usage policies and rate limits.
-- Routing: public OSRM demo server, driving routes only. It is a shared demo service and not intended for production traffic.
-- LLM: Google Gemini API through the official `google-genai` Python SDK. Configure a model available to your Google AI Studio project. Model access, quotas and pricing can change; free-tier access, when available, is subject to current limits.
-- Orchestration: LangGraph with Coordinator, Weather, Itinerary and Budget nodes.
-
-## API
-
-- `GET /api/health`
-- `GET /api/health/database`
-- `GET /api/weather?city=Chennai&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
-- `GET /api/places?city=Chennai&limit=12`
-- `GET /api/routes?origin_lat=...&origin_lon=...&destination_lat=...&destination_lon=...`
-- `POST /api/trips/plan`
-- `GET /api/trips`
-- `GET /api/trips/{trip_id}`
-- `DELETE /api/trips/{trip_id}`
-
-## Planning limitations
-
-The budget agent currently returns transparent illustrative estimates, not live hotel, ticket or fare quotes. Accommodation and intercity fares are excluded. Routing uses driving routes. Weather may be unavailable for dates outside Open-Meteo's forecast window. AI-generated itinerary activities are filtered to names returned by OpenStreetMap; the model is not a source of place facts.
-
-## Database
-
-The initial migration creates `trip` and `itinerary`. The next migration adds `tripresult` for weather, budget and final plan JSON.
-
-## Tests
-
-```powershell
+```sh
 uv run pytest
 uv run ruff check app tests
 ```
