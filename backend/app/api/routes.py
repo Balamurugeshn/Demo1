@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from app.services.routing import get_route
 from app.services.weather import get_weather_forecast
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/health", tags=["Health"])
@@ -246,11 +248,11 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
                         summaries = {
                             "coordinator": "Validated the trip request and delegated the planning tasks.",
                             "weather": f"Weather service returned {len(state.get('weather', {}).get('forecast', []))} forecast entries for {payload.destination}." if state.get("weather", {}).get("forecast") else "Weather service returned no forecast; the workflow will continue without inventing weather data.",
-                            "destination": f"Destination research found {state.get('destination_research', {}).get('places_found', 0)} attraction listings and {state.get('destination_research', {}).get('places_with_fee_information', 0)} with fee information.",
+                            "destination": "Live attraction research is temporarily unavailable. I’ll continue with a partial plan, without inventing places or prices. 🌿" if state.get("destination_research", {}).get("status") == "unavailable" else f"Destination research found {state.get('destination_research', {}).get('places_found', 0)} attraction listings and {state.get('destination_research', {}).get('places_with_fee_information', 0)} with fee information.",
                             "itinerary": f"Places service returned {len(state.get('places', []))} places and the itinerary service prepared {len(state.get('itinerary', []))} day entries.",
                             "budget": f"Budget estimate calculated: {state.get('budget', {}).get('estimated_total', 'unavailable')} {payload.currency}, with an itemised explanation.",
                         }
-                        yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": "completed"}) + "\n\n"
+                        yield "event: progress\ndata: " + json.dumps({"agent": node, "label": labels[node], "status": state.get("agent_status", {}).get(node, "completed")}) + "\n\n"
                         yield "event: message\ndata: " + json.dumps({"from": labels[node], "to": "Coordinator Agent" if node != "coordinator" else "Agent team", "kind": "response" if node != "coordinator" else "delegation", "content": summaries[node]}) + "\n\n"
                         next_index = order.index(node) + 1
                         if next_index < len(order):
@@ -295,8 +297,13 @@ async def create_trip_plan_stream(payload: TripPlanRequest) -> StreamingResponse
             )
             yield "event: result\ndata: " + result.model_dump_json() + "\n\n"
             yield "event: complete\ndata: {}\n\n"
-        except Exception as exc:
-            yield "event: error\ndata: " + json.dumps({"message": str(exc)}) + "\n\n"
+        except HTTPException as exc:
+            logger.warning("Trip planning stream failed: HTTP %s (%s)", exc.status_code, exc.detail)
+            yield "event: error\ndata: " + json.dumps({"message": str(exc.detail)}) + "\n\n"
+        except Exception:
+            # Avoid returning internal exception text (possibly containing sensitive details).
+            logger.exception("Trip planning stream failed unexpectedly")
+            yield "event: error\ndata: " + json.dumps({"message": "Eden couldn’t finish this plan. Please try again shortly."}) + "\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
