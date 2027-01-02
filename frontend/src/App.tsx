@@ -114,7 +114,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
 
   useEffect(() => {
     if (screen === "chat") {const history=bottomRef.current?.parentElement;if(history)history.scrollTop=messages.length>1?history.scrollHeight:0;}
-  }, [screen, messages, loading]);
+  }, [screen, messages, loading, workflowRunning]);
 
   useEffect(() => {
     if (screen === "workflow") feedBottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -323,7 +323,6 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
       </header>
       {panel&&panel!=="admin"&&<div className="eden-panel-overlay"><button className="quiet-button" onClick={()=>setPanel(null)}>Close</button>{panel==="preferences"?<TravelProfile session={session} onUpdate={onUpdate} onClose={()=>setPanel(null)}/>:<TripHistory session={session}/>}</div>}
       {adminOpen ? <AdminDashboard session={session} onClose={()=>setPanel(null)}/> : <>
-      {!admin&&workflowRunning&&<div className="eden-planning" role="status">🌿 Eden is preparing your journey. Your request may be waiting for an available planning slot.</div>}
       <nav aria-label="Journey pages" className="workspace-nav">
         {(["chat", "workflow", "plan"] as const).filter(page=>page==="chat" || (page==="workflow" ? admin&&(events.length>0||workflowRunning) : !!result)).map(page => <button key={page} type="button" className={screen === page ? "eden-nav-icon active" : "eden-nav-icon"} aria-current={screen === page ? "page" : undefined} disabled={page === "workflow" ? !events.length && !workflowRunning && !result : page === "plan" ? !result || workflowRunning : false} onClick={() => {setPanel(null);setScreen(page);}}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{page === "chat" ? <path d="M4 4h16v12H9l-5 4z M8 8h8 M8 12h6"/> : page === "workflow" ? <path d="M9 3h6v6H9z M3 15h6v6H3z M15 15h6v6h-6z M12 9v3H6v3 M12 12h6v3"/> : <path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2z M9 3v16 M15 5v16"/>}</svg><span>{page === "chat" ? "Chat" : page === "workflow" ? "Agents" : "Itinerary"}</span></button>)}
       </nav>
@@ -339,6 +338,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
               <div className="bubble"><small>{message.role === "assistant" ? "EDEN" : "YOU"}</small><p>{message.content}</p></div>
             </article>)}
             {messages.length===1&&!openingChat&&!loading&&<div className="chat-starters">{["Plan a weekend getaway","Find places along my route","Plan a budget-friendly bike trip"].map(prompt=><button key={prompt} type="button" onClick={()=>{setInput(prompt);document.querySelector<HTMLInputElement>(".composer input")?.focus();}}>{prompt} <span>↗</span></button>)}</div>}
+            {workflowRunning && <article className="bubble-row eden-planning-message" role="status"><div className="bubble-avatar" aria-hidden="true">e</div><div className="bubble"><div className="eden-planning-line"><span className="eden-planning-spinner" aria-hidden="true"/><strong>Planning your trip…</strong></div><p>Finding places, checking weather and working out the costs.</p></div></article>}
             {loading && !workflowRunning && <article className="bubble-row"><div className="bubble-avatar">e</div><div className="bubble"><small>EDEN IS THINKING</small><div className="typing-dots"><i /><i /><i /></div></div></article>}
             <div ref={bottomRef} />
           </div>
@@ -390,7 +390,6 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
           </section>}
           {result.destination_research?.web_research?.status === "grounded" && <section className="insight-card live-research-card">
             <h3>Live travel research</h3><p>Source-linked findings checked {dateLabel(result.destination_research.web_research.checked_on)}. Prices and opening hours can change.</p>
-            {Boolean(result.destination_research.web_research.search_queries?.length) && <p className="research-query-list">Search queries: {result.destination_research.web_research.search_queries?.map((query, index) => <a key={index} href={`https://www.google.com/search?q=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">{query}</a>)}</p>}
             <div className="research-source-links">{result.destination_research.web_research.sources?.filter(source => source.url.startsWith("https://")).map((source, index) => <a key={`${source.url}-${index}`} href={source.url} target="_blank" rel="noopener noreferrer">{source.title} ↗</a>)}</div>
           </section>}
           {result.destination_research?.web_research?.status === "unavailable" && <p className="budget-research-note">Live web research unavailable; existing map data and indicative estimates used.</p>}

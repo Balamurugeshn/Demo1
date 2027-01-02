@@ -198,6 +198,24 @@ def coordinator_chat(payload: dict[str, Any], account: Account = Depends(current
         }
 
 
+def public_destination_research(research: dict[str, Any], account: Account) -> dict[str, Any]:
+    """Keep research diagnostics for administrators; travelers receive sources, not search logs."""
+    if account.role == "admin":
+        return research
+    visible = dict(research)
+    web = research.get("web_research")
+    if isinstance(web, dict):
+        visible["web_research"] = {key: web[key] for key in ("status", "checked_on", "sources") if key in web}
+    return visible
+
+
+def saved_plan_for_user(plan: dict[str, Any], account: Account) -> dict[str, Any]:
+    visible = {key: value for key, value in plan.items() if key != "agent_status"}
+    if isinstance(visible.get("destination_research"), dict):
+        visible["destination_research"] = public_destination_research(visible["destination_research"], account)
+    return visible
+
+
 @router.post("/trips/plan", response_model=TripPlanResponse, tags=["Trips"])
 async def create_trip_plan(payload: TripPlanRequest, account: Account = Depends(current_user)) -> TripPlanResponse:
     async with workflow_slots:
@@ -259,7 +277,7 @@ async def create_trip_plan(payload: TripPlanRequest, account: Account = Depends(
         places=state.get("places", []),
         routes=state.get("routes", []),
         intercity_route=state.get("intercity_route"),
-        destination_research=state.get("destination_research", {}),
+        destination_research=public_destination_research(state.get("destination_research", {}), account),
         itinerary=state.get("itinerary", []),
         budget=state.get("budget", {}),
         agent_status=state.get("agent_status", {}) if account.role == "admin" else {},
@@ -287,7 +305,7 @@ def get_trip(trip_id: UUID, account: Account = Depends(current_user)) -> dict:
         return {
             "trip": trip.model_dump(mode="json"),
             "itineraries": [item.model_dump(mode="json") for item in itineraries],
-            "result": ({**saved.model_dump(mode="json"), "final_plan": {k: v for k, v in saved.final_plan.items() if k != "agent_status"}} if saved else None),
+            "result": ({**saved.model_dump(mode="json"), "final_plan": saved_plan_for_user(saved.final_plan, account)} if saved else None),
         }
 
 
@@ -391,8 +409,8 @@ async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = D
                 start_date=payload.start_date, end_date=payload.end_date, travelers=payload.travelers,
                 currency=payload.currency, vehicle_mode=payload.vehicle_mode,
                 weather=state.get("weather", {}), places=state.get("places", []), routes=state.get("routes", []),
-                intercity_route=state.get("intercity_route"), destination_research=state.get("destination_research", {}), itinerary=state.get("itinerary", []),
-                budget=state.get("budget", {}), agent_status=state.get("agent_status", {}),
+                intercity_route=state.get("intercity_route"), destination_research=public_destination_research(state.get("destination_research", {}), account), itinerary=state.get("itinerary", []),
+                budget=state.get("budget", {}), agent_status=state.get("agent_status", {}) if account.role == "admin" else {},
                 notes=state.get("notes", []),
             )
             yield "event: result\ndata: " + result.model_dump_json() + "\n\n"

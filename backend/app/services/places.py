@@ -44,6 +44,21 @@ def _remember(cache, key, value):
 TOURISM_CATEGORIES = {"attraction", "museum", "gallery", "viewpoint", "zoo", "theme_park"}
 
 
+def _location_attraction_category(item: dict[str, Any]) -> str | None:
+    """Recognize a named destination that the geocoder identifies as a real attraction."""
+    category = item.get("category") or item.get("class")
+    kind = item.get("type")
+    if category == "tourism" and kind in TOURISM_CATEGORIES:
+        return kind
+    if category == "amenity" and kind == "place_of_worship":
+        return "place_of_worship"
+    if category == "historic" and isinstance(kind, str):
+        return "historic"
+    if category == "leisure" and kind in {"park", "nature_reserve", "garden"}:
+        return kind
+    return None
+
+
 async def search_city(city: str) -> dict[str, Any]:
     global _last_geocode_request
     key = city.strip().casefold()
@@ -72,6 +87,7 @@ async def search_city(city: str) -> dict[str, Any]:
                     "display_name": item.get("display_name"),
                     "latitude": float(item["lat"]),
                     "longitude": float(item["lon"]),
+                    "attraction_category": _location_attraction_category(item),
                 }
             except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 logger.warning("Nominatim geocoding failed: %s", type(exc).__name__)

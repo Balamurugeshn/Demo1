@@ -97,3 +97,10 @@
 .eden-retry-actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center; }
 .eden-retry-actions button { min-height:35px;padding:7px 13px;font-size:11px; }
 .eden-retry-actions button:disabled { opacity:.65;cursor:not-allowed; }
+
+/* A quiet, indeterminate planning indicator in the chat. No fake progress. */
+.eden-planning-message .eden-planning-line { display:flex;align-items:center;gap:10px;color:#174a57;font-size:14px; }
+.eden-planning-message .bubble p { margin-top:7px;color:#526d80;font-size:13px; }
+.eden-planning-spinner { display:inline-block;width:18px;height:18px;flex:none;border:2px solid #a8d6cd;border-top-color:#167e83;border-radius:50%;animation:eden-planning-spin .9s linear infinite; }
+@keyframes eden-planning-spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce){.eden-planning-spinner{animation:none;border-top-color:#167e83;}}

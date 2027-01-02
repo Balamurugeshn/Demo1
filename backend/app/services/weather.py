@@ -1,5 +1,8 @@
 from datetime import date, timedelta
 from typing import Any
+import logging
+
+from app.services.places import search_city
 
 import httpx
 from fastapi import HTTPException, status
@@ -8,6 +11,7 @@ GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_SECONDS = 15.0
 MAX_FORECAST_DAYS = 16
+logger = logging.getLogger(__name__)
 
 
 async def get_weather_forecast(
@@ -34,19 +38,22 @@ async def get_weather_forecast(
 
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
         try:
-            location_response = await client.get(
-                GEOCODING_URL,
-                params={"name": city, "count": 1, "language": "en", "format": "json"},
-            )
-            location_response.raise_for_status()
-            locations = location_response.json().get("results") or []
-            if not locations:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"No location found for '{city}'.",
+            # Open-Meteo's name lookup can miss neighborhoods and named attractions.
+            # Reuse the map provider's cached coordinates if there is no exact match.
+            location = None
+            try:
+                location_response = await client.get(
+                    GEOCODING_URL,
+                    params={"name": city, "count": 1, "language": "en", "format": "json"},
                 )
-
-            location = locations[0]
+                location_response.raise_for_status()
+                locations = location_response.json().get("results") or []
+                if locations:
+                    location = locations[0]
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+                logger.warning("Weather location lookup unavailable: %s", type(exc).__name__)
+            if not location:
+                location = await search_city(city)
             forecast_response = await client.get(
                 FORECAST_URL,
                 params={

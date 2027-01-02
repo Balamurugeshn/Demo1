@@ -39,6 +39,8 @@ async def weather_agent(state: TravelState) -> dict[str, Any]:
     request = state["request"]
     try:
         weather = await get_weather_forecast(request["destination"], request["start_date"], request["end_date"])
+        if not any(day.get("temperature_max_c") is not None or day.get("temperature_min_c") is not None for day in weather.get("forecast", [])):
+            raise HTTPException(502, "No weather forecast was returned for these dates.")
         return {"weather": weather, "agent_status": {**state["agent_status"], "weather": "completed"}}
     except HTTPException as exc:
         return {
@@ -64,6 +66,19 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
         notes.append("Live attraction research is unavailable. Eden will continue with a partial plan; attraction names, ticket prices and opening hours have not been verified.")
     if not places and not unavailable:
         notes.append("No named attractions were returned by the destination search. This does not mean there are no attractions.")
+    if not places:
+        try:
+            # If the requested destination itself is a named mapped attraction,
+            # plan around that verified location even when nearby search fails.
+            location = await search_city(request["destination"])
+            category = location.get("attraction_category")
+            if category and location.get("name"):
+                places = [{"name": location["name"], "category": category,
+                           "latitude": location["latitude"], "longitude": location["longitude"],
+                           "source": "OpenStreetMap", "verification": "mapped_destination"}]
+                notes.append("The requested destination was found on the map. Other nearby attractions and fees may still be unverified.")
+        except HTTPException:
+            pass
     places = [{**place, "stop_type": "destination"} for place in places]
     intercity_route = None
     endpoints = {}
@@ -112,7 +127,7 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
     free_places = [place for place in places if str(place.get("fee", "")).casefold() == "no"]
     research = {
         "destination": request["destination"],
-        "status": "unavailable" if unavailable else "completed",
+        "status": "unavailable" if unavailable or not any(p.get("stop_type") == "destination" for p in places) else "completed",
         "places_found": len(places),
         "places": places,
         "route_stops": route_stops,
@@ -134,7 +149,7 @@ async def destination_research_agent(state: TravelState) -> dict[str, Any]:
         "destination_research": research,
         "intercity_route": intercity_route,
         "route_endpoints": endpoints,
-        "agent_status": {**state.get("agent_status", {}), "destination": "unavailable" if unavailable else "completed"},
+        "agent_status": {**state.get("agent_status", {}), "destination": research["status"]},
         "notes": notes,
     }
 
