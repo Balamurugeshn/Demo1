@@ -50,7 +50,7 @@ Do not tell the user to press a button or start a workflow.
 
 Return valid JSON only:
 {"reply":"your conversational reply","suggestions":["option 1","option 2"],"ready":false,"trip_request":null}
-When ready is true, trip_request must contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group and trip_vibe. Use null for unknown optional values.
+When ready is true, trip_request must contain origin, destination, start_date, end_date, travelers, budget, currency, vehicle_mode, travel_group, trip_vibe and response_language. Set response_language to Tamil, Tanglish or English based on the user's writing style. Use null for unknown optional values.
 Conversation:
 """ + json.dumps(history[-24:], ensure_ascii=False)
     try:
@@ -94,6 +94,7 @@ def generate_itinerary(
     weather: dict[str, Any],
     travel_group: str | None = None,
     trip_vibe: str | None = None,
+    response_language: str = "English",
 ) -> list[dict[str, Any]]:
     if not settings.gemini_api_key:
         raise HTTPException(
@@ -104,7 +105,7 @@ def generate_itinerary(
     allowed = [{"name": p["name"], "category": p["category"]} for p in places]
     prompt = f"""Create an inclusive, practical day-by-day itinerary for {destination}, {start_date} to {end_date}, for {travelers} travellers. Travel group: {travel_group or 'not specified'}. Preferred trip atmosphere: {trip_vibe or 'not specified'}.
 Adapt activity choices and pacing to the group and requested atmosphere without relying on stereotypes.
-Write themes and activity descriptions in the same language as the user's conversation (Tamil, Tanglish or English). Keep verified place names exactly as supplied so the application can match them.
+Write themes and activity descriptions in {response_language}. Keep verified place names exactly as supplied so the application can match them.
 Return JSON only in this format:
 {{"days":[{{"day_number":1,"theme":"theme","activities":[{{"time":"morning","place":"exact supplied place name","activity":"suggestion"}}]}}]}}
 Use ONLY these verified place names; never invent attractions, opening hours, prices or facts: {json.dumps(allowed, ensure_ascii=False)}.
