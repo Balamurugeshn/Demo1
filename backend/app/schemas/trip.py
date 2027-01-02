@@ -39,6 +39,7 @@ class TripPlanResponse(BaseModel):
     places: list[dict]
     routes: list[dict]
     intercity_route: dict | None = None
+    destination_research: dict = Field(default_factory=dict)
     itinerary: list[dict]
     budget: dict
     agent_status: dict[str, str]
