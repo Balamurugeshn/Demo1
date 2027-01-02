@@ -17,4 +17,4 @@ def test_root_endpoint_returns_welcome_message() -> None:
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "Travel Planning Multi-Agent API" in response.json()["message"]
+    assert "Eden Travel Assistant API is running." in response.json()["message"]
