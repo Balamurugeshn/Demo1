@@ -92,6 +92,8 @@ def generate_itinerary(
     travelers: int,
     places: list[dict[str, Any]],
     weather: dict[str, Any],
+    travel_group: str | None = None,
+    trip_vibe: str | None = None,
 ) -> list[dict[str, Any]]:
     if not settings.gemini_api_key:
         raise HTTPException(
@@ -100,7 +102,8 @@ def generate_itinerary(
         )
 
     allowed = [{"name": p["name"], "category": p["category"]} for p in places]
-    prompt = f"""Create an inclusive, practical day-by-day itinerary for {destination}, {start_date} to {end_date}, for {travelers} travellers.
+    prompt = f"""Create an inclusive, practical day-by-day itinerary for {destination}, {start_date} to {end_date}, for {travelers} travellers. Travel group: {travel_group or 'not specified'}. Preferred trip atmosphere: {trip_vibe or 'not specified'}.
+Adapt activity choices and pacing to the group and requested atmosphere without relying on stereotypes.
 Write themes and activity descriptions in the same language as the user's conversation (Tamil, Tanglish or English). Keep verified place names exactly as supplied so the application can match them.
 Return JSON only in this format:
 {{"days":[{{"day_number":1,"theme":"theme","activities":[{{"time":"morning","place":"exact supplied place name","activity":"suggestion"}}]}}]}}
