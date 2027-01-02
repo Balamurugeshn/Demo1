@@ -1,11 +1,13 @@
 import json
 import logging
+import random
+import time
 from datetime import date
 from typing import Any
 
 from fastapi import HTTPException
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 from pydantic import ValidationError
 
 from app.config import settings
@@ -14,10 +16,59 @@ from app.schemas.trip import BudgetPreferences, TripPlanRequest
 logger = logging.getLogger(__name__)
 
 
+# A short bounded retry budget for transient provider failures. Do not retry
+# 429 automatically: it may represent an exhausted free-tier quota.
+_TRANSIENT = {408, 500, 502, 503, 504, 529}
+
+
+def _model_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"code": "model_unavailable", "message": "Eden's travel team is temporarily unavailable. Please try again shortly."},
+    )
+
+
 def _client() -> genai.Client:
     if not settings.gemini_api_key:
-        raise HTTPException(status_code=503, detail="Set GEMINI_API_KEY in backend/.env to enable Eden.")
-    return genai.Client(api_key=settings.gemini_api_key)
+        logger.error("Gemini API key is not configured.")
+        raise _model_unavailable()
+    # Disable the SDK's independent retry loop so our limit is authoritative.
+    return genai.Client(api_key=settings.gemini_api_key,
+                        http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)))
+
+
+def _generate_content(client: genai.Client, **kwargs: Any):
+    for attempt in range(3):
+        try:
+            return client.models.generate_content(**kwargs)
+        except errors.APIError as exc:
+            if exc.code not in _TRANSIENT or attempt == 2:
+                raise
+            delay = (2 ** attempt) + random.uniform(0, 0.25)
+            logger.warning("Gemini transient HTTP %s; retry %s/2 in %.2fs", exc.code, attempt + 1, delay)
+            time.sleep(delay)
+
+
+def _model_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, errors.APIError):
+        if exc.code in _TRANSIENT:
+            return HTTPException(
+                status_code=503,
+                detail={"code": "model_busy", "message": "Eden's travel team is a little busy right now. Your request can be retried in a moment."},
+                headers={"Retry-After": "10"},
+            )
+        if exc.code == 429:
+            return HTTPException(
+                status_code=429,
+                detail={"code": "model_rate_limited", "message": "Eden has reached a temporary AI usage limit. Please try again a little later."},
+                headers={"Retry-After": "60"},
+            )
+        if exc.code in {401, 403, 404}:
+            return _model_unavailable()
+    return HTTPException(
+        status_code=502,
+        detail={"code": "model_error", "message": "Eden couldn't complete that step. Please try again."},
+    )
 
 
 def _parse_json_object(response_text: str | None, source: str) -> dict[str, Any]:
@@ -220,7 +271,7 @@ Conversation and saved context:
 """ + json.dumps({"today": date.today().isoformat(), "messages": history[-24:], "saved_context": context or {}, "last_estimate": budget_review, "traveler_profile": traveler_profile or {}}, ensure_ascii=False)
     try:
         with _client() as client:
-            response = client.models.generate_content(
+            response = _generate_content(client,
                 model=settings.gemini_model_id,
                 contents=prompt,
                 config=types.GenerateContentConfig(
@@ -236,7 +287,7 @@ Conversation and saved context:
         raise
     except Exception as exc:
         logger.exception("Eden Coordinator Gemini request failed")
-        raise HTTPException(status_code=502, detail=f"Eden could not generate a reply: {type(exc).__name__}. Check the backend terminal for the full error.") from exc
+        raise _model_error(exc) from exc
 
 
 def generate_itinerary(
@@ -253,12 +304,6 @@ def generate_itinerary(
     intercity_route: dict[str, Any] | None = None,
     traveler_profile: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    if not settings.gemini_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Set GEMINI_API_KEY in backend/.env to enable AI itinerary generation.",
-        )
-
     allowed = [{key: p.get(key) for key in ("name", "category", "stop_type", "route_progress", "distance_from_route_km", "opening_hours")} for p in places]
     live_context = (web_research or {}).get("summary", "") if (web_research or {}).get("status") == "grounded" else ""
     driving_minutes = (intercity_route or {}).get("duration_minutes")
@@ -276,7 +321,7 @@ The number of days should match the inclusive date range."""
 
     try:
         with _client() as client:
-            response = client.models.generate_content(
+            response = _generate_content(client,
                 model=settings.gemini_model_id,
                 contents=prompt,
                 config=types.GenerateContentConfig(
@@ -308,10 +353,7 @@ The number of days should match the inclusive date range."""
         raise
     except Exception as exc:
         logger.exception("Eden itinerary Gemini request failed")
-        raise HTTPException(
-            status_code=502,
-            detail=f"Gemini itinerary generation failed: {type(exc).__name__}. Check the backend terminal for details.",
-        ) from exc
+        raise _model_error(exc) from exc
 
 
 def extract_web_attractions(destination: str, research: dict[str, Any]) -> list[dict[str, Any]]:
@@ -327,7 +369,7 @@ def extract_web_attractions(destination: str, research: dict[str, Any]) -> list[
               json.dumps(research.get("summary", ""), ensure_ascii=False))
     try:
         with _client() as client:
-            response = client.models.generate_content(model=settings.gemini_model_id, contents=prompt,
+            response = _generate_content(client,model=settings.gemini_model_id, contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.1, max_output_tokens=1600))
         candidates = _parse_json_object(response.text, "Web attractions").get("places", [])
         return [p for p in candidates[:10] if isinstance(p, dict) and isinstance(p.get("name"), str)

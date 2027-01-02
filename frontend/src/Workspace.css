@@ -87,3 +87,13 @@
  .profile-fields { grid-template-columns:1fr;gap:12px; }
  .profile-onboarding { padding:12px; }.profile-wizard { margin:0; }.profile-mark { width:42px;height:42px; }
 }
+
+/* Inline recovery state: keep the failed request in view without raw server errors. */
+.eden-retry-note { flex:none;display:flex;align-items:flex-start;gap:12px;padding:13px 15px;margin:2px 0 8px;background:linear-gradient(125deg,#e1f3eddf,#f2faf7ec);border:1px solid #b9dcd4;border-radius:15px;color:#23566a; }
+.eden-retry-icon { display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:12px;background:#fff9;font-size:17px; }
+.eden-retry-content { flex:1;min-width:0; }
+.eden-retry-content strong { font-size:13px;color:#174a57; }
+.eden-retry-content p { margin:4px 0 10px;font-size:12px;line-height:1.5; }
+.eden-retry-actions { display:flex;flex-wrap:wrap;gap:8px;align-items:center; }
+.eden-retry-actions button { min-height:35px;padding:7px 13px;font-size:11px; }
+.eden-retry-actions button:disabled { opacity:.65;cursor:not-allowed; }

@@ -119,3 +119,45 @@ def test_stream_links_saved_plan_to_owned_chat(workspace, monkeypatch):
     assert detail["plan_request"]["destination"] == "Theni"
     assert client.get("/api/trips/"+detail["plan_id"]).status_code == 200
     assert detail["messages"][-1]["role"] == "assistant"
+
+
+def test_busy_coordinator_retry_saves_one_turn(workspace, monkeypatch):
+    from fastapi import HTTPException
+    client, engine, alice, _ = workspace
+    conversation = ChatConversation(user_id=alice.id, messages=[
+        {"role": "assistant", "content": "Where are you starting from?"}
+    ])
+    with Session(engine) as session:
+        session.add(conversation)
+        session.commit()
+        chat_id = str(conversation.id)
+
+    def busy(*args, **kwargs):
+        raise HTTPException(503, detail={"code": "model_busy", "message": "Try shortly."})
+    monkeypatch.setattr(routes, "generate_coordinator_reply", busy)
+    payload = {"conversation_id": chat_id, "messages": [{"role": "user", "content": "Chennai"}]}
+    first = client.post("/api/chat/coordinator", json=payload)
+    assert first.status_code == 503
+    assert first.json()["detail"]["code"] == "model_busy"
+    assert len(client.get(f"/api/chat/conversations/{chat_id}").json()["messages"]) == 1
+    monkeypatch.setattr(routes, "generate_coordinator_reply", lambda *args, **kwargs:
+                        {"reply": "Great!", "context": {}, "suggestions": [], "trip_request": None})
+    assert client.post("/api/chat/coordinator", json=payload).status_code == 200
+    messages = client.get(f"/api/chat/conversations/{chat_id}").json()["messages"]
+    assert [item["content"] for item in messages] == ["Where are you starting from?", "Chennai", "Great!"]
+
+
+def test_stream_propagates_busy_code_without_internal_detail(workspace, monkeypatch):
+    from fastapi import HTTPException
+    client, _, _, _ = workspace
+    class BusyGraph:
+        async def astream(self, state, stream_mode):
+            raise HTTPException(503, detail={"code": "model_busy", "message": "Please try again."})
+            yield {}
+    monkeypatch.setattr(routes, "travel_graph", BusyGraph())
+    payload = {"origin": "Chennai", "destination": "Theni", "start_date": "2027-01-05",
+               "end_date": "2027-01-06", "travelers": 1, "budget": 3000}
+    response = client.post("/api/trips/plan/stream", json=payload)
+    assert response.status_code == 200
+    assert 'event: error' in response.text and '"code": "model_busy"' in response.text
+    assert 'event: result' not in response.text

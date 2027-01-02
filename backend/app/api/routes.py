@@ -399,7 +399,12 @@ async def create_trip_plan_stream(payload: TripPlanRequest, account: Account = D
             yield "event: complete\ndata: {}\n\n"
         except HTTPException as exc:
             logger.warning("Trip planning stream failed: HTTP %s (%s)", exc.status_code, exc.detail)
-            yield "event: error\ndata: " + json.dumps({"message": str(exc.detail)}) + "\n\n"
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            yield "event: error\ndata: " + json.dumps({
+                "status": exc.status_code,
+                "code": detail.get("code", "planning_error"),
+                "message": detail.get("message", "Eden couldn't finish this plan. Please try again."),
+            }) + "\n\n"
         except Exception:
             # Avoid returning internal exception text (possibly containing sensitive details).
             logger.exception("Trip planning stream failed unexpectedly")

@@ -11,6 +11,25 @@ import LaunchScreen from "./LaunchScreen";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type ChatSuggestion = string;
+type ChatPayload = {
+  messages: ChatMessage[];
+  conversation_id: string | null;
+  budget_review?: {estimated_total: number; categories: Record<string, number>; trip_request: TripRequest | null};
+};
+type RetryAction = {kind: "message"; payload: ChatPayload} | {kind: "plan"; trip: TripRequest; chatId: string | null};
+
+class EdenRequestError extends Error {
+  constructor(message: string, readonly retrySeconds = 0) { super(message); }
+}
+function friendlyFailure(status: number, detail: unknown): EdenRequestError {
+  const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : "";
+  if (code === "model_rate_limited" || status === 429) return new EdenRequestError("Eden has reached its AI usage limit for now. Your request is still here — please give the team a little time before trying again. 🌿", 60);
+  if (code === "model_busy" || (status === 503 && code !== "model_unavailable")) return new EdenRequestError("Eden’s travel team is a little busy right now. Your request is safe here. Let’s try again in a moment! 🌿", 10);
+  if (code === "model_unavailable") return new EdenRequestError("Eden’s travel team is temporarily unavailable. Please try again a little later. 💚", 10);
+  if (status === 401 || status === 403) return new EdenRequestError("Your session may have expired. Please sign in again to continue.");
+  if (status === 422) return new EdenRequestError("Eden couldn’t use some of the trip details. Please check your request and try again.");
+  return new EdenRequestError("Eden couldn’t finish that step just now. You can try again without starting over. 💚");
+}
 type TripRequest = {
   origin: string; destination: string; start_date: string; end_date: string;
   travelers: number; budget: number; currency: string; vehicle_mode: "car" | "motorcycle";
@@ -77,6 +96,10 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
   const [loading, setLoading] = useState(false);
   const [workflowRunning, setWorkflowRunning] = useState(false);
   const [error, setError] = useState("");
+  const [pendingRetry,setPendingRetry]=useState<RetryAction|null>(null);
+  const [retryAt,setRetryAt]=useState(0);
+  const [clock,setClock]=useState(Date.now);
+  const retrySeconds=Math.max(0,Math.ceil((retryAt-clock)/1000));
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
   const [statuses, setStatuses] = useState<Record<string, string>>({});
   const [result, setResult] = useState<TripResult | null>(null);
@@ -101,6 +124,12 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     window.scrollTo({ top: 0, left: 0, behavior: "smooth" });
   }, [screen]);
 
+  useEffect(()=>{
+    if(!pendingRetry || retryAt<=Date.now()) return;
+    const timer=window.setInterval(()=>{const now=Date.now();setClock(now);if(now>=retryAt)window.clearInterval(timer);},250);
+    return ()=>window.clearInterval(timer);
+  },[pendingRetry,retryAt]);
+
   function addEvent(event: Omit<WorkflowEvent, "id">) {
     setEvents(current => [...current, { ...event, id: ++eventId.current }]);
   }
@@ -119,7 +148,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     });
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(typeof data.detail === "string" ? data.detail : "Eden could not start the agent workflow.");
+      throw friendlyFailure(response.status,data.detail);
     }
 
     const reader = response.body.getReader();
@@ -147,11 +176,12 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
             finalResult = data as TripResult;
             setResult(finalResult);
           } else if (eventName === "error") {
-            throw new Error(data.message || "An agent encountered an error.");
+            throw friendlyFailure(data.status || 502,{code:data.code});
           }
         }
+        if (finalResult) break;
       }
-    } finally { reader.releaseLock(); }
+    } finally { if(finalResult)await reader.cancel().catch(()=>{});reader.releaseLock(); }
 
     if (finalResult) {
       setResult(finalResult);
@@ -160,45 +190,74 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
       setHistoryVersion(n=>n+1);
       setMessages(current => [...current, { role: "assistant", content: "Your travel plan is ready! I’ve brought the team’s findings together. Have a look at your journey ✨" }]);
     } else {
-      throw new Error("The workflow ended without returning a travel plan. Please try again.");
+      throw friendlyFailure(502,null);
     }
+  }
+
+  async function executeRequest(action: RetryAction) {
+    let retryAction=action;
+    setError("");setLoading(true);setRetryAt(0);
+    try {
+      if(action.kind==="message"){
+        const response=await fetch(`${API_BASE_URL}/api/chat/coordinator`,{
+          method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
+          body:JSON.stringify(action.payload),
+        });
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok)throw friendlyFailure(response.status,data.detail);
+        if(typeof data.reply!=="string"||!data.reply.trim())throw friendlyFailure(502,null);
+        const chatId=typeof data.conversation_id==="string"?data.conversation_id:action.payload.conversation_id;
+        setConversationId(chatId);
+        setSuggestions(Array.isArray(data.suggestions)?data.suggestions.filter((item:unknown)=>typeof item==="string").slice(0,6):[]);
+        setMessages(current=>[...current,{role:"assistant",content:data.reply.trim()}]);
+        setHistoryVersion(n=>n+1);
+        if(data.trip_request){
+          // The coordinator reply is already saved; a failed plan must retry only planning.
+          retryAction={kind:"plan",trip:data.trip_request as TripRequest,chatId};
+          await runWorkflow(retryAction.trip,retryAction.chatId);
+        }
+      }else{
+        await runWorkflow(action.trip,action.chatId);
+      }
+      setPendingRetry(null);
+    }catch(err){
+      const failure=err instanceof EdenRequestError?err: new EdenRequestError("Eden couldn’t connect to the travel team. Check your connection and try again. 💚");
+      const now=Date.now();
+      setClock(now);setRetryAt(now+failure.retrySeconds*1000);
+      setError(failure.message);setPendingRetry(retryAction);
+      setScreen("chat");setWorkflowRunning(false);
+    }finally{setLoading(false);}
   }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = input.trim();
-    if (!text || loading || workflowRunning || openingChat) return;
-    const conversation = [...messages, { role: "user" as const, content: text }];
-    setMessages(conversation);
-    setInput("");
-    setError("");
-    setLoading(true);
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/chat/coordinator`, {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer "+session.access_token }, body: JSON.stringify({
-          messages: conversation, conversation_id: conversationId,
-          budget_review: result && result.budget?.estimated_total !== undefined ? {
-            estimated_total: result.budget.estimated_total,
-            categories: result.budget.categories || {},
-            trip_request: lastTripRef.current,
-          } : undefined,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Eden could not reply (HTTP ${response.status}).`);
-      if (typeof data.reply !== "string" || !data.reply.trim()) throw new Error("Eden returned an empty response. Please try again.");
-      if (typeof data.conversation_id === "string") setConversationId(data.conversation_id);
-      setSuggestions(Array.isArray(data.suggestions) ? data.suggestions.filter((item: unknown) => typeof item === "string").slice(0, 6) : []);
-      setMessages(current => [...current, { role: "assistant", content: data.reply.trim() }]);
-      setHistoryVersion(n=>n+1);
-      if (data.trip_request) await runWorkflow(data.trip_request as TripRequest, data.conversation_id || conversationId);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Unable to reach Eden. Check that the backend is running.";
-      setError(message);
-      setMessages(current => [...current, { role: "assistant", content: "I’m sorry — I couldn’t complete that step. " + message }]);
-      setScreen("chat");
-      setWorkflowRunning(false);
-    } finally { setLoading(false); }
+    const text=input.trim();
+    if(!text||loading||workflowRunning||openingChat||pendingRetry)return;
+    const conversation=[...messages,{role:"user" as const,content:text}];
+    setMessages(conversation);setInput("");setSuggestions([]);
+    await executeRequest({kind:"message",payload:{
+      messages:conversation,conversation_id:conversationId,
+      budget_review:result&&result.budget?.estimated_total!==undefined?{
+        estimated_total:result.budget.estimated_total,
+        categories:result.budget.categories||{},trip_request:lastTripRef.current,
+      }:undefined,
+    }});
+  }
+
+  function retryRequest(){
+    if(!pendingRetry||loading||workflowRunning||openingChat||Date.now()<retryAt)return;
+    void executeRequest(pendingRetry);
+  }
+
+  function editOrDismissRetry(){
+    if(!pendingRetry||loading)return;
+    if(pendingRetry.kind==="message"){
+      const conversation=pendingRetry.payload.messages;
+      setInput(conversation[conversation.length-1]?.content||"");
+      setMessages(conversation.slice(0,-1));
+    }
+    setPendingRetry(null);setRetryAt(0);setError("");
+    requestAnimationFrame(()=>document.querySelector<HTMLInputElement>(".composer input")?.focus());
   }
 
   function discussBudget() {
@@ -220,7 +279,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     setMessages([{ role: "assistant", content: greeting }]);
     lastTripRef.current = null;
     setConversationId(null); setSuggestions([]);
-    setInput(""); setError(""); setEvents([]); setStatuses({}); setResult(null); setScreen("chat");
+    setInput(""); setError(""); setPendingRetry(null);setRetryAt(0); setEvents([]); setStatuses({}); setResult(null); setScreen("chat");
   }
 
   async function openConversation(id: string) {
@@ -229,7 +288,7 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
     try {
       const data=await api("/chat/conversations/"+encodeURIComponent(id),session.access_token);
       setMessages(Array.isArray(data.messages)&&data.messages.length?data.messages:[{role:"assistant",content:greeting}]);
-      setConversationId(id);setSuggestions(Array.isArray(data.suggestions)?data.suggestions:[]);
+      setConversationId(id);setPendingRetry(null);setRetryAt(0);setSuggestions(Array.isArray(data.suggestions)?data.suggestions:[]);
       setInput("");setEvents([]);setStatuses({});setResult(null);lastTripRef.current=null;
       setSidebar(false);
       if(data.plan_id){
@@ -283,9 +342,9 @@ function Workspace({session,onLogout,onUpdate}:{session:AuthSession;onLogout:()=
             {loading && !workflowRunning && <article className="bubble-row"><div className="bubble-avatar">e</div><div className="bubble"><small>EDEN IS THINKING</small><div className="typing-dots"><i /><i /><i /></div></div></article>}
             <div ref={bottomRef} />
           </div>
-          {error && <p className="error-note">{error}</p>}
-          {suggestions.length > 0 && !workflowRunning && <div className="chat-suggestions" aria-label="Suggested replies"><span className="suggestions-label">A FEW IDEAS</span><div className="suggestion-list">{suggestions.map((choice, index) => <button type="button" key={index} disabled={loading} onClick={() => { setInput(choice); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.composer input')?.focus()); }}>{choice}</button>)}</div></div>}
-          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden what you have in mind…" aria-label="Message Eden" disabled={loading||openingChat||workflowRunning} /><button type="submit" disabled={loading || openingChat || workflowRunning || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
+          {error && (pendingRetry ? <div className="eden-retry-note" role="status"><div className="eden-retry-icon" aria-hidden="true">🌿</div><div className="eden-retry-content"><strong>{retrySeconds>0?"Taking a little breather":"Let’s try that again"}</strong><p>{error}</p><div className="eden-retry-actions"><button type="button" className="primary-action" disabled={loading||openingChat||retrySeconds>0} onClick={retryRequest}>{retrySeconds>0?`Try again in ${retrySeconds}s`:pendingRetry.kind==="plan"?"↻ Retry plan":"↻ Try again"}</button><button type="button" className="quiet-button" onClick={editOrDismissRetry} disabled={loading}>{pendingRetry.kind==="message"?"Edit message":"Return to chat"}</button></div></div></div> : <p className="error-note">{error}</p>)}
+          {suggestions.length > 0 && !workflowRunning && !pendingRetry && <div className="chat-suggestions" aria-label="Suggested replies"><span className="suggestions-label">A FEW IDEAS</span><div className="suggestion-list">{suggestions.map((choice, index) => <button type="button" key={index} disabled={loading} onClick={() => { setInput(choice); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.composer input')?.focus()); }}>{choice}</button>)}</div></div>}
+          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={event => setInput(event.target.value)} placeholder="Tell Eden what you have in mind…" aria-label="Message Eden" disabled={loading||openingChat||workflowRunning||!!pendingRetry} /><button type="submit" disabled={loading || openingChat || workflowRunning || !!pendingRetry || !input.trim()} aria-label="Send message">Send <span>↗</span></button></form>
           <p className="conversation-hint">Your chats are saved to your account. Estimates and travel information may need verification.</p>
         </section>
       </section>}
